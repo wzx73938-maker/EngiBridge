@@ -360,6 +360,16 @@ export function WorkspaceItemRow({
               { value: 'light', label: lang !== 'en-US' ? '浅色轮廓' : 'Light shapes' },
             ]}
           />
+          <SegmentedControl
+            aria-label={lang !== 'en-US' ? '轮廓模式' : 'Contour mode'}
+            layoutId={`geometry-${item.id}`}
+            value={item.options.trace_mode === 'pixel' ? 'pixel' : 'smooth'}
+            onValueChange={(value) => setOptions(item.id, { trace_mode: value })}
+            options={[
+              { value: 'smooth', label: lang !== 'en-US' ? '平滑圆弧' : 'Smooth arcs' },
+              { value: 'pixel', label: lang !== 'en-US' ? '像素原边' : 'Pixel edges' },
+            ]}
+          />
           <label className="flex items-center gap-2">
             {lang !== 'en-US' ? '轮廓宽度 (mm)' : 'Outline width (mm)'}
             <input
@@ -379,8 +389,8 @@ export function WorkspaceItemRow({
             />
           </label>
           <span>{lang !== 'en-US'
-            ? '宽度不含留白。留空按原图 DPI，缺失时按 96 DPI。细线会形成双边，切割前请复核。'
-            : 'Width excludes margins. Leave blank for source DPI or 96 DPI if missing. Check for double outlines before cutting.'}</span>
+            ? '宽度不含留白，默认按原图 DPI，缺失按 96 DPI。细线会有双边，精细缺口请对照像素原边。'
+            : 'Width excludes margins. Leave blank for source DPI or 96 DPI if missing. Check thin cuts against Pixel edges.'}</span>
         </div>
       ) : null}
 

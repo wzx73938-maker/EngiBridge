@@ -70,9 +70,11 @@ class ShapeTessellateConverter(BaseConverter):
             faces: list[tuple[int, int, int]] = []
             vertex_offset = 0
 
+            # OCP 8 exposes TopoDS.Face, while 7.x uses Face_s.
+            as_face = getattr(TopoDS, "Face_s", None) or TopoDS.Face
             explorer = TopExp_Explorer(shape, TopAbs_FACE)
             while explorer.More():
-                face = TopoDS.Face_s(explorer.Current())
+                face = as_face(explorer.Current())
                 loc = TopLoc_Location()
                 tri = BRep_Tool.Triangulation_s(face, loc)
                 if tri is not None:
@@ -113,9 +115,13 @@ class ShapeTessellateConverter(BaseConverter):
             )
 
         ctx.report(0.85, "构建表面网格对象")
+        # Adjacent faces have separate node indices. Join exact matches only.
+        unique, inverse = np.unique(
+            np.asarray(vertices, dtype=np.float64), axis=0, return_inverse=True
+        )
         mesh = trimesh.Trimesh(
-            vertices=np.asarray(vertices, dtype=np.float64),
-            faces=np.asarray(faces, dtype=np.int64),
+            vertices=unique,
+            faces=inverse.ravel()[np.asarray(faces, dtype=np.int64)],
             process=False,
         )
         ctx.report(1.0, "曲面离散完成")

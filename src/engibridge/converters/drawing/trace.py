@@ -7,6 +7,7 @@ import math
 from typing import Any, ClassVar
 
 from engibridge.converters.base import Artifact, BaseConverter, ConversionContext, Fidelity
+from engibridge.converters.drawing.trace_geometry import write_profile
 from engibridge.converters.registry import register
 from engibridge.core.errors import EngiBridgeError, ErrorCode
 
@@ -74,7 +75,7 @@ class _Trace(BaseConverter):
     fidelity: ClassVar[Fidelity] = Fidelity.APPROXIMATE
     requires: ClassVar[tuple[str, ...]] = ("py:ezdxf", "py:numpy")
     loss_note: ClassVar[str] = (
-        "按像素边界提取闭合轮廓，细线会形成双边。切割前请核对尺寸、孔洞及切缝。"
+        "提取闭合轮廓并按所选模式拟合，细线可能形成双边。切割前请核对尺寸、孔洞及切缝。"
     )
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
@@ -103,6 +104,9 @@ class _Trace(BaseConverter):
                 "轮廓宽度应为 0.001～1000000 mm，黑白阈值应为 1～254 的整数。",
             ) from exc
 
+        mode = ctx.options.get("trace_mode", "smooth")
+        if mode not in ("smooth", "pixel"):
+            raise EngiBridgeError(ErrorCode.INVALID_REQUEST, "请选择平滑圆弧或像素原边模式。")
         ctx.check_cancelled()
         ctx.report(0.1, "读取图片并识别前景")
         try:
@@ -153,9 +157,21 @@ class _Trace(BaseConverter):
         doc.layers.add("CUT", color=7)
         msp = doc.modelspace()
         ctx.report(0.75, "生成毫米闭合多段线")
+        protected: set[_Point] = set()
+        if mode == "smooth":
+            seen: set[_Point] = set()
+            for contour in loops:
+                for x, y in contour:
+                    point = (x - xmin, ymax - y)
+                    if point in seen:
+                        protected.add(point)
+                    seen.add(point)
         for i, loop in enumerate(loops):
             if i % 128 == 0:
                 ctx.check_cancelled()
+            if mode == "smooth":
+                write_profile(msp, [(x - xmin, ymax - y) for x, y in loop], sx, sy, protected, np)
+                continue
             msp.add_lwpolyline(
                 [((x - xmin) * sx, (ymax - y) * sy) for x, y in loop],
                 close=True,

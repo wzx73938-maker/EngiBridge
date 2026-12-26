@@ -19,7 +19,7 @@ def test_package_exposes_version() -> None:
     import engibridge
 
     assert isinstance(engibridge.__version__, str)
-    assert engibridge.__version__ == "2.1.2"
+    assert engibridge.__version__ == "2.1.3"
     project = Path(__file__).resolve().parents[2] / "pyproject.toml"
     assert (
         engibridge.__version__

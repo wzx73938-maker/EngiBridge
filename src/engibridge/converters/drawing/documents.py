@@ -111,6 +111,24 @@ class PdfTiff(_PdfImage):
     target: ClassVar[str] = "tiff"
 
 
+def _display_frame(frame: Any) -> Any:
+    """Reduce 16-bit gray only for 8-bit targets. Test transparency before rounding."""
+    if not frame.mode.startswith("I;16"):
+        return frame
+    from PIL import Image
+
+    np = importlib.import_module("numpy")
+    samples = np.asarray(frame)
+    gray = Image.fromarray(((samples.astype(np.uint32) + 128) // 257).astype(np.uint8))
+    if "transparency" in frame.info:
+        gray.putalpha(
+            Image.fromarray(
+                np.where(samples == frame.info["transparency"], 0, 255).astype(np.uint8)
+            )
+        )
+    return gray
+
+
 class _ImagePdf(BaseConverter):
     target: ClassVar[str] = "pdf"
     requires: ClassVar[tuple[str, ...]] = ("py:fitz",)
@@ -136,7 +154,7 @@ class _ImagePdf(BaseConverter):
                     dx, dy = image.info.get("dpi", (96, 96))
                     if image.getexif().get(274, 1) in (5, 6, 7, 8):
                         dx, dy = dy, dx
-                    frame = ImageOps.exif_transpose(image)
+                    frame = _display_frame(ImageOps.exif_transpose(image))
                     w, h = (
                         n * 72 / float(d) if 10 <= d <= 9600 else n * 72 / 96
                         for n, d in zip(frame.size, (dx, dy), strict=True)
@@ -335,13 +353,13 @@ class _ImageConvert(BaseConverter):
                     if "dpi" in frame.info:
                         opts["dpi"] = tuple(map(float, frame.info["dpi"]))
                     if self.target == "jpg":
-                        rgba = frame.convert("RGBA")
+                        rgba = _display_frame(frame).convert("RGBA")
                         frame = Image.new("RGB", frame.size, "white")
                         frame.paste(rgba, mask=rgba.getchannel("A"))
                         opts.update(quality=95, subsampling=0)
                     elif self.target == "tiff":
                         if "transparency" in frame.info:
-                            frame = frame.convert("RGBA")
+                            frame = _display_frame(frame).convert("RGBA")
                         opts["compression"] = "tiff_deflate"
                     elif frame.mode == "CMYK":
                         frame = frame.convert("RGB")

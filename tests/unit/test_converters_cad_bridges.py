@@ -919,3 +919,6 @@ def test_ocp_step_iges_brep_roundtrip_and_tessellate(tmp_path: Path) -> None:
     mesh_art = ShapeTessellateConverter().convert(step_back, ctx)
     assert len(mesh_art.payload.vertices) > 0
     assert len(mesh_art.payload.faces) > 0
+    assert mesh_art.payload.extents == pytest.approx([10, 20, 30])
+    assert mesh_art.payload.is_watertight
+    assert mesh_art.payload.volume == pytest.approx(6000)

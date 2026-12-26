@@ -152,6 +152,65 @@ def _amf_instance_matrix(inst_el: Any, unit_scale: float, np: Any) -> Any:
     return mat
 
 
+def _assemble(
+    objects: dict[str, Any],
+    groups: list[Any],
+    scale: float,
+    np: Any,
+    trimesh: Any,
+    ctx: ConversionContext,
+) -> Any:
+    children: dict[str, list[tuple[str, Any]]] = {}
+    referenced: set[str] = set()
+    for group in groups:
+        key = group.get("id")
+        if not key or key in objects or key in children:
+            raise ValueError("Invalid AMF constellation id")
+        children[key] = []
+        for inst in _children_by_name(group, "instance"):
+            ref = inst.get("objectid", "")
+            referenced.add(ref)
+            children[key].append((ref, _amf_instance_matrix(inst, scale, np)))
+        if not children[key]:
+            raise ValueError("Empty AMF constellation")
+    scene = trimesh.Scene()
+    visited: set[str] = set()
+    count = 0
+
+    def visit(name: str, transform: Any, parents: tuple[str, ...]) -> None:
+        nonlocal count
+        count += 1
+        if count % 128 == 0:
+            ctx.check_cancelled()
+        if (
+            name in parents
+            or len(parents) > 64
+            or count > 100000
+            or not np.isfinite(transform).all()
+        ):
+            raise ValueError("Invalid or excessive AMF instance expansion")
+        if name in objects:
+            scene.add_geometry(
+                objects[name],
+                node_name=f"amf_inst_{count}",
+                geom_name=f"amf_obj_{name}",
+                transform=transform,
+            )
+        elif name in children:
+            visited.add(name)
+            for ref, local in children[name]:
+                visit(ref, transform @ local, (*parents, name))
+        else:
+            raise ValueError("Unknown AMF object id")
+
+    for key in children:
+        if key not in referenced:
+            visit(key, np.eye(4), ())
+    if len(visited) != len(children):
+        raise ValueError("Cyclic AMF constellation")
+    return scene
+
+
 class AmfReadConverter(BaseConverter):
     """ISO/ASTM 52915 AMF reader (plain XML and ZIP-compressed) into @trimesh."""
 
@@ -204,6 +263,8 @@ class AmfReadConverter(BaseConverter):
             for idx, obj_el in enumerate(_children_by_name(root, "object")):
                 ctx.check_cancelled()
                 obj_id = str(obj_el.attrib.get("id", str(idx)))
+                if obj_id in objects:
+                    raise ValueError("Duplicate AMF object id")
                 obj_color = _parse_color_rgba(obj_el)
                 mesh_el = _child_by_name(obj_el, "mesh")
                 if mesh_el is None:
@@ -288,22 +349,14 @@ class AmfReadConverter(BaseConverter):
         constellations = _children_by_name(root, "constellation")
         payload: Any
         if constellations:
-            scene = trimesh.Scene()
-            inst_idx = 0
-            for const_el in constellations:
-                for inst_el in _children_by_name(const_el, "instance"):
-                    ref_id = str(inst_el.attrib.get("objectid", ""))
-                    if ref_id not in objects:
-                        continue
-                    mat = _amf_instance_matrix(inst_el, unit_scale, np)
-                    scene.add_geometry(
-                        objects[ref_id],
-                        node_name=f"amf_inst_{inst_idx}",
-                        geom_name=f"amf_obj_{ref_id}",
-                        transform=mat,
-                    )
-                    inst_idx += 1
-            payload = scene if len(scene.geometry) > 0 else next(iter(objects.values()))
+            try:
+                payload = _assemble(objects, constellations, unit_scale, np, trimesh, ctx)
+            except (ValueError, OverflowError) as exc:
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    "AMF 装配的引用、层级或变换无效，无法完整导入。",
+                    details=str(exc),
+                ) from exc
         elif len(objects) == 1:
             payload = next(iter(objects.values()))
         else:

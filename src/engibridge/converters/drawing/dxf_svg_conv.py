@@ -765,6 +765,56 @@ def _parse_svg_path_subpaths(
     return subpaths
 
 
+def _circular_path(d: str, mat: _Matrix2D) -> list[tuple[float, float, float]] | None:
+    """Preserve absolute circular arcs in closed M/L/A outlines under similarity transforms."""
+    if "A" not in d or not d.rstrip().endswith(("Z", "z")):
+        return None
+    a, b, c, f, _, _ = mat
+    scale = math.hypot(a, b)
+    if (
+        not math.isclose(scale, math.hypot(c, f), rel_tol=1e-12)
+        or abs(a * c + b * f) > scale**2 * 1e-12
+    ):
+        return None
+    tokens = d.replace(",", " ").split()
+    if len(tokens) < 12 or tokens[0] != "M" or tokens[-1] not in ("Z", "z"):
+        return None
+    try:
+        points = [(*_to_cad(float(tokens[1]), float(tokens[2]), mat), 0.0)]
+        i = 3
+        while i < len(tokens) - 1:
+            cmd = tokens[i]
+            if cmd not in ("A", "L"):
+                return None
+            end = i + (8 if cmd == "A" else 3)
+            x, y = _to_cad(float(tokens[end - 2]), float(tokens[end - 1]), mat)
+            u, v, _ = points[-1]
+            if cmd == "A":
+                rx, ry, _, large, sweep = map(float, tokens[i + 1 : i + 6])
+                if (
+                    rx != ry
+                    or not math.isfinite(rx)
+                    or rx <= 0
+                    or large not in (0, 1)
+                    or sweep not in (0, 1)
+                ):
+                    return None
+                ratio = math.dist((x, y), (u, v)) / (2 * scale * rx)
+                if not 0 < ratio <= 1 + 1e-10:
+                    return None
+                angle = math.asin(1.0 if ratio > 1 - 1e-13 else ratio)
+                bulge = math.tan((math.pi - angle if large else angle) / 2)
+                points[-1] = (u, v, bulge if bool(sweep) == (a * f - b * c < 0) else -bulge)
+            if (x, y) != (u, v):
+                points.append((x, y, 0.0))
+            i = end
+        if points[0][:2] == points[-1][:2]:
+            points.pop()
+        return points if len(points) >= 2 and i == len(tokens) - 1 else None
+    except (ValueError, IndexError, ZeroDivisionError):
+        return None
+
+
 def _walk_svg(
     elem: ET.Element,
     msp: Any,
@@ -965,6 +1015,10 @@ def _walk_svg(
             count += 1
     elif tag == "path":
         d = elem.attrib.get("d", "")
+        arcs = _circular_path(d, mat)
+        if arcs:
+            msp.add_lwpolyline(arcs, format="xyb", close=True)
+            return 1
         for sub_pts, closed in _parse_svg_path_subpaths(d, mat):
             msp.add_lwpolyline(sub_pts, close=closed)
             count += 1
@@ -1111,7 +1165,7 @@ def _profile_svg(doc: Any) -> str | None:
     for e in msp:
         if e.dxftype() not in {"LINE", "CIRCLE", "LWPOLYLINE"} or e.dxf.extrusion != (0, 0, 1):
             return None
-        if e.dxftype() == "LWPOLYLINE" and (e.has_arc or e.has_width):
+        if e.dxftype() == "LWPOLYLINE" and e.has_width:
             return None
         layer = doc.layers.get(e.dxf.layer)
         if (
@@ -1155,6 +1209,33 @@ def _profile_svg(doc: Any) -> str | None:
         elif e.dxftype() == "CIRCLE":
             cx, cy = project(e.dxf.center.x, e.dxf.center.y)
             ET.SubElement(root, "circle", cx=cx, cy=cy, r=f"{e.dxf.radius * scale:.15g}")
+        elif e.has_arc:
+            vertices = e.get_points("xyb")
+            path = ["M", *project(*vertices[0][:2])]
+            for i, (x, y, bulge) in enumerate(vertices):
+                closing = i == len(vertices) - 1
+                if closing and (not e.closed or not bulge):
+                    break
+                u, v, _ = vertices[(i + 1) % len(vertices)]
+                if not bulge:
+                    path.extend(["L", *project(u, v)])
+                else:
+                    radius = math.hypot(x - u, y - v) * (1 + bulge**2) / (4 * abs(bulge)) * scale
+                    r = f"{radius:.15g}"
+                    path.extend(
+                        [
+                            "A",
+                            r,
+                            r,
+                            "0",
+                            str(int(abs(bulge) > 1)),
+                            str(int(bulge < 0)),
+                            *project(u, v),
+                        ]
+                    )
+            if e.closed:
+                path.append("Z")
+            ET.SubElement(root, "path", d=" ".join(path))
         else:
             ET.SubElement(
                 root,

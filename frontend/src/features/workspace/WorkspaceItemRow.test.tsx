@@ -64,6 +64,8 @@ it.each([['png', 'dxf'], ['jpg', 'svg'], ['tiff', 'dxf']])(
       inspect, inspectError: null, targetFormat: target, options: {}, job: null });
     expect(screen.getByLabelText('轮廓宽度 (mm)')).toHaveValue(null);
     expect(screen.getByLabelText('黑白阈值')).toHaveValue(128);
+    expect(screen.getByText('平滑圆弧')).toBeInTheDocument();
+    expect(screen.getByText('像素原边')).toBeInTheDocument();
     expect(screen.getByText('浅色轮廓')).toBeInTheDocument();
   },
 );
