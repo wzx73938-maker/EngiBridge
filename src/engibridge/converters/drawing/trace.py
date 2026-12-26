@@ -1,4 +1,4 @@
-"""Trace foreground pixel boundaries as closed, millimetre DXF paths."""
+"""Trace foreground contours or single-stroke centerlines in millimetres."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ class _Trace(BaseConverter):
     fidelity: ClassVar[Fidelity] = Fidelity.APPROXIMATE
     requires: ClassVar[tuple[str, ...]] = ("py:ezdxf", "py:numpy")
     loss_note: ClassVar[str] = (
-        "提取闭合轮廓并按所选模式拟合，细线可能形成双边。切割前请核对尺寸、孔洞及切缝。"
+        "线稿可选择中心线，实体边界可补偿切缝。请核对尺寸、孔洞与路径，避免重复补偿。"
     )
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
@@ -105,8 +105,23 @@ class _Trace(BaseConverter):
             ) from exc
 
         mode = ctx.options.get("trace_mode", "smooth")
-        if mode not in ("smooth", "pixel"):
-            raise EngiBridgeError(ErrorCode.INVALID_REQUEST, "请选择平滑圆弧或像素原边模式。")
+        if mode not in ("smooth", "pixel", "centerline"):
+            raise EngiBridgeError(
+                ErrorCode.INVALID_REQUEST, "请选择平滑圆弧、像素原边或中心线模式。"
+            )
+        try:
+            raw_kerf = ctx.options.get("trace_kerf_mm")
+            kerf = 0.0 if raw_kerf in (None, "") else float(raw_kerf)
+            if isinstance(raw_kerf, bool) or not 0 <= kerf <= 1_000_000:
+                raise ValueError
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise EngiBridgeError(
+                ErrorCode.INVALID_REQUEST, "切缝宽度应为 0～1000000 mm。"
+            ) from exc
+        if mode == "centerline" and kerf:
+            raise EngiBridgeError(
+                ErrorCode.INVALID_REQUEST, "中心线模式不支持切缝补偿，请将切缝宽度设为 0。"
+            )
         ctx.check_cancelled()
         ctx.report(0.1, "读取图片并识别前景")
         try:
@@ -151,12 +166,22 @@ class _Trace(BaseConverter):
         ymax = int(np.flatnonzero(mask.any(axis=1))[-1]) + 1
         sx = width / (xmax - xmin) if width is not None else 25.4 / dpi_x
         sy = sx if width is not None else 25.4 / dpi_y
-        ctx.report(0.35, "追踪外轮廓和孔洞")
-        loops = _contours(mask, ctx)
         doc = ezdxf.new("R2010", units=4)
         doc.layers.add("CUT", color=7)
         msp = doc.modelspace()
-        ctx.report(0.75, "生成毫米闭合多段线")
+        if mode == "centerline":
+            from engibridge.converters.drawing.centerline import write_centerlines
+
+            ctx.report(0.35, "提取笔画中心线")
+            write_centerlines(msp, mask, xmin, ymax, sx, sy, ctx)
+            ctx.report(1.0, f"已生成 {len(msp)} 条中心线路径")
+            return Artifact.memory(
+                self.target, doc, source_format=self.source, entity_count=len(msp)
+            )
+
+        ctx.report(0.35, "追踪外轮廓和孔洞")
+        loops = _contours(mask, ctx)
+        ctx.report(0.75, "生成毫米闭合轮廓")
         protected: set[_Point] = set()
         if mode == "smooth":
             seen: set[_Point] = set()
@@ -177,6 +202,11 @@ class _Trace(BaseConverter):
                 close=True,
                 dxfattribs={"layer": "CUT"},
             )
+        if kerf:
+            from engibridge.converters.drawing.kerf import compensate_kerf
+
+            ctx.report(0.90, "补偿切缝并检查轮廓与孔洞")
+            compensate_kerf(msp, kerf, ctx)
         ctx.report(1.0, f"已生成 {len(loops)} 条闭合轮廓")
         return Artifact.memory(self.target, doc, source_format=self.source, entity_count=len(loops))
 

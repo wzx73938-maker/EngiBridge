@@ -766,8 +766,8 @@ def _parse_svg_path_subpaths(
 
 
 def _circular_path(d: str, mat: _Matrix2D) -> list[tuple[float, float, float]] | None:
-    """Preserve absolute circular arcs in closed M/L/A outlines under similarity transforms."""
-    if "A" not in d or not d.rstrip().endswith(("Z", "z")):
+    """Preserve absolute circular arcs in M/L/A paths under similarity transforms."""
+    if "A" not in d:
         return None
     a, b, c, f, _, _ = mat
     scale = math.hypot(a, b)
@@ -777,12 +777,15 @@ def _circular_path(d: str, mat: _Matrix2D) -> list[tuple[float, float, float]] |
     ):
         return None
     tokens = d.replace(",", " ").split()
-    if len(tokens) < 12 or tokens[0] != "M" or tokens[-1] not in ("Z", "z"):
+    closed = tokens[-1] in ("Z", "z")
+    if closed:
+        tokens.pop()
+    if len(tokens) < 11 or tokens[0] != "M":
         return None
     try:
         points = [(*_to_cad(float(tokens[1]), float(tokens[2]), mat), 0.0)]
         i = 3
-        while i < len(tokens) - 1:
+        while i < len(tokens):
             cmd = tokens[i]
             if cmd not in ("A", "L"):
                 return None
@@ -808,9 +811,9 @@ def _circular_path(d: str, mat: _Matrix2D) -> list[tuple[float, float, float]] |
             if (x, y) != (u, v):
                 points.append((x, y, 0.0))
             i = end
-        if points[0][:2] == points[-1][:2]:
+        if closed and points[0][:2] == points[-1][:2]:
             points.pop()
-        return points if len(points) >= 2 and i == len(tokens) - 1 else None
+        return points if len(points) >= 2 and i == len(tokens) else None
     except (ValueError, IndexError, ZeroDivisionError):
         return None
 
@@ -1017,7 +1020,7 @@ def _walk_svg(
         d = elem.attrib.get("d", "")
         arcs = _circular_path(d, mat)
         if arcs:
-            msp.add_lwpolyline(arcs, format="xyb", close=True)
+            msp.add_lwpolyline(arcs, format="xyb", close=d.rstrip().endswith(("Z", "z")))
             return 1
         for sub_pts, closed in _parse_svg_path_subpaths(d, mat):
             msp.add_lwpolyline(sub_pts, close=closed)
@@ -1181,11 +1184,16 @@ def _profile_svg(doc: Any) -> str | None:
         ):
             return None
     box = importlib.import_module("ezdxf.bbox").extents(msp)
-    if not box.has_data or min(box.size.x, box.size.y) <= 0:
+    if not box.has_data or max(box.size.x, box.size.y) <= 0:
         return None
     scale = _mm_scale(doc)
     w, h = box.size.x * scale, box.size.y * scale
     margin = 0.0 if all(e.dxf.layer == "CUT" for e in msp) else 0.05 * max(w, h)
+    if min(w, h) == 0:
+        if margin:
+            return None  # Keep the standard page renderer for non-cut drawings.
+        # Horizontal or vertical strokes need a non-empty viewport, not a closing edge.
+        margin = max(margin, 0.05)
     w, h = w + 2 * margin, h + 2 * margin
     root = ET.Element(
         "svg",

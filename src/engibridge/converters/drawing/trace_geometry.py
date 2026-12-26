@@ -124,20 +124,146 @@ def _arc_bulge(chain: list[tuple[float, float]]) -> float:
     return sign * half / (radius + abs(offset))
 
 
+def _stair_line(chain: list[Point]) -> tuple[float, float, float]:
+    """Fit a line through the middle of each run along the dominant axis."""
+    k = int(abs(chain[-1][0] - chain[0][0]) < abs(chain[-1][1] - chain[0][1]))
+    mid = [
+        ((p[k] + q[k]) / 2, p[1 - k])
+        for p, q in zip(chain, chain[1:], strict=False)
+        if p[k] != q[k]
+    ]
+    x = sum(u for u, _ in mid) / len(mid)
+    y = sum(v for _, v in mid) / len(mid)
+    variance = sum((u - x) ** 2 for u, _ in mid)
+    if not variance:
+        return 0.0, 0.0, 0.0
+    slope = sum((u - x) * (v - y) for u, v in mid) / variance
+    a, b = (1.0, -slope) if k else (-slope, 1.0)
+    return a, b, y - slope * x
+
+
+def _rotated_box(loop: list[Point], tips: list[int]) -> list[Vertex] | None:
+    """Recover fractional corners when four straight flanks meet on short pixel flats."""
+    chain = loop + loop
+    sides = [
+        chain[i + 1 : j + 1] for i, j in zip(tips, tips[1:] + [tips[0] + len(loop)], strict=True)
+    ]
+    if min(map(len, sides)) < 12:
+        return None
+    lines = [_stair_line(side) for side in sides]
+    result = []
+    for i, (a, b, c) in enumerate(lines):
+        d, e, f = lines[i - 1]
+        det = a * e - b * d
+        if abs(det) < 0.8 or abs(a * d + b * e) > 0.025:
+            return None
+        if any(abs(a * x + b * y - c) > 0.5 * (abs(a) + abs(b)) + 0.08 for x, y in sides[i]):
+            return None
+        x, y = (c * e - b * f) / det, (a * f - c * d) / det
+        u, v = loop[tips[i]]
+        w, z = chain[tips[i] + 1]
+        if (
+            not min(u, w) - 0.75 <= x <= max(u, w) + 0.75
+            or not min(v, z) - 0.75 <= y <= max(v, z) + 0.75
+        ):
+            return None
+        # Keep the measured width and height. Only refine the coordinate along the flat.
+        result.append((float(u) if u == w else x, float(v) if v == z else y, 0.0))
+    return result
+
+
+def _straight_polygon(loop: list[Point], breaks: set[int]) -> list[Vertex] | None:
+    """Collapse short tip flats only when both flanks are long, straight staircases."""
+    if not 4 <= len(breaks) <= 128:
+        return None
+    ends = sorted(breaks)
+    ring = loop + loop[: ends[0] + 1]
+    segments = [
+        ring[i : j + 1] for i, j in zip(ends, ends[1:] + [ends[0] + len(loop)], strict=True)
+    ]
+    corners = [s[0] for s in segments]
+    removed = set()
+    for i, seg in enumerate(segments):
+        after = (i + 1) % len(segments)
+        left, right = segments[i - 1], segments[after]
+        if len(seg) != 2 or min(len(left), len(right)) < 12 or math.dist(seg[0], seg[1]) > 2:
+            continue
+        a, b, c = _stair_line(left)
+        d, e, f = _stair_line(right)
+        det = a * e - b * d
+        if abs(det) < 0.35:
+            continue
+        x, y = round((c * e - b * f) / det), round((a * f - c * d) / det)
+        if max(math.dist((x, y), point) for point in seg) > 1.5:
+            continue
+        corners[i] = corners[after] = (x, y)
+        removed.add(i)
+    if not removed:
+        return None
+    result: list[Point] = []
+    for i, seg in enumerate(segments):
+        if i in removed:
+            continue
+        x, y = corners[i]
+        u, v = corners[(i + 1) % len(corners)]
+        dx, dy = u - x, v - y
+        if 2 < len(seg) < 5:
+            return None
+        # Every original stair vertex must be within half a pixel cell of the fitted line.
+        if any(2 * abs(dx * (q - y) - dy * (p - x)) > abs(dx) + abs(dy) for p, q in seg):
+            return None
+        result.append((x, y))
+    if len(set(result)) != len(result) or len(result) < 3:
+        return None
+    for axis in (0, 1):
+        if any(fn(p[axis] for p in result) != fn(p[axis] for p in loop) for fn in (min, max)):
+            return None
+    if _crosses(result):
+        return None
+    return [(x, y, 0.0) for x, y in result]
+
+
+def _crosses(points: list[Point]) -> bool:
+    """Reject any new crossing or contact between non-adjacent edges."""
+
+    def side(a: Point, b: Point, p: Point) -> int:
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+
+    edges = list(zip(points, points[1:] + points[:1], strict=True))
+    for i, (a, b) in enumerate(edges):
+        for c, d in edges[i + 2 :]:
+            if d == a:
+                continue
+            if side(a, b, c) * side(a, b, d) > 0 or side(c, d, a) * side(c, d, b) > 0:
+                continue
+            if all(
+                max(min(a[k], b[k]), min(c[k], d[k])) <= min(max(a[k], b[k]), max(c[k], d[k]))
+                for k in (0, 1)
+            ):
+                return True
+    return False
+
+
 def _simplify(loop: list[Point], protected: set[Point], allow_arcs: bool = True) -> list[Vertex]:
     """Preserve contacts and long straight runs. Collapse only verified staircases."""
     n = len(loop)
     anchors = {0}
     turns = set()
+    straight_ends: set[int] = set()
+    tips: list[int] = []
     xs, ys = zip(*loop, strict=True)
     straight = max(8, 2 * math.sqrt(max(max(xs) - min(xs), max(ys) - min(ys))))
     for i, (x, y) in enumerate(loop):
         a, b, c = loop[i - 1], loop[(i + 1) % n], loop[(i + 2) % n]
         if (x, y) in protected:
             anchors.update(((i - 1) % n, i, (i + 1) % n))
-        if abs(x - b[0]) + abs(y - b[1]) >= straight:
+        run = abs(x - b[0]) + abs(y - b[1])
+        if run >= 8:
+            straight_ends.update((i, (i + 1) % n))
+        if run >= straight:
             anchors.update((i, (i + 1) % n))
         if (x - a[0]) * (c[0] - b[0]) < 0 or (y - a[1]) * (c[1] - b[1]) < 0:
+            tips.append(i)
             incoming = abs(x - a[0]) + abs(y - a[1])
             outgoing = abs(b[0] - c[0]) + abs(b[1] - c[1])
             if incoming >= 8 and outgoing <= 2:
@@ -146,6 +272,12 @@ def _simplify(loop: list[Point], protected: set[Point], allow_arcs: bool = True)
                 turns.add((i + 1) % n)
             else:
                 turns.update((i, (i + 1) % n))
+    if n >= 26 and protected.isdisjoint(loop):
+        polygon = _straight_polygon(loop, turns | straight_ends)
+        if polygon:
+            return polygon
+        if len(tips) == 4 and (box := _rotated_box(loop, tips)):
+            return box
     if len(anchors) == 1:
         anchors.update(turns)
     if len(anchors) == 1:

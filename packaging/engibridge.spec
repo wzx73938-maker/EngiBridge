@@ -37,7 +37,7 @@ hiddenimports = sorted(
         )
         + collect_submodules("scipy.io")
         + collect_submodules("h5py")
-        + ["pymupdf", "pymupdf._mupdf", "pymupdf._extra", "PIL.ImageOps"]
+        + ["shapely", "pymupdf", "pymupdf._mupdf", "pymupdf._extra", "PIL.ImageOps"]
         + collect_submodules("openpyxl")
         + collect_submodules("pystray")
         + collect_submodules("webview", filter=lambda name: ".platforms.android" not in name)

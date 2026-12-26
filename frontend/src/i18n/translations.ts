@@ -4,7 +4,7 @@ export const zhCN = {
   // App & Common
   'app.name': 'EngiBridge',
   'app.tagline': '本地工程文件通用转换工作台',
-  'app.version': 'v2.1.3',
+  'app.version': 'v2.1.4',
   'app.desktop': '桌面',
   'common.cancel': '取消',
   'common.confirm': '确认',
@@ -354,7 +354,7 @@ export const enUS: Record<TranslationKey, string> = {
   // App & Common
   'app.name': 'EngiBridge',
   'app.tagline': 'Local Engineering File Conversion Workbench',
-  'app.version': 'v2.1.3',
+  'app.version': 'v2.1.4',
   'app.desktop': 'Desktop',
   'common.cancel': 'Cancel',
   'common.confirm': 'Confirm',

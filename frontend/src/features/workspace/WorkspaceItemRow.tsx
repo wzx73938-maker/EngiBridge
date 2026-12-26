@@ -70,6 +70,7 @@ export function WorkspaceItemRow({
   const reduced = useReducedMotion();
 
   const setOptions = useAppStore((s) => s.setWorkspaceItemOptions);
+  const centerline = item.options.trace_mode === 'centerline';
   const status = deriveItemStatus(item);
   const sourceFormat = item.inspect?.source_format ?? null;
   const targets = item.inspect?.targets ?? [];
@@ -363,10 +364,13 @@ export function WorkspaceItemRow({
           <SegmentedControl
             aria-label={lang !== 'en-US' ? '轮廓模式' : 'Contour mode'}
             layoutId={`geometry-${item.id}`}
-            value={item.options.trace_mode === 'pixel' ? 'pixel' : 'smooth'}
-            onValueChange={(value) => setOptions(item.id, { trace_mode: value })}
+            value={centerline ? 'centerline' : item.options.trace_mode === 'pixel' ? 'pixel' : 'smooth'}
+            onValueChange={(value) => setOptions(item.id, {
+              trace_mode: value, ...(value === 'centerline' ? { trace_kerf_mm: '' } : {}),
+            })}
             options={[
               { value: 'smooth', label: lang !== 'en-US' ? '平滑圆弧' : 'Smooth arcs' },
+              { value: 'centerline', label: lang !== 'en-US' ? '中心线' : 'Centerline' },
               { value: 'pixel', label: lang !== 'en-US' ? '像素原边' : 'Pixel edges' },
             ]}
           />
@@ -388,9 +392,24 @@ export function WorkspaceItemRow({
               onChange={(e) => setOptions(item.id, { trace_threshold: e.target.value })}
             />
           </label>
-          <span>{lang !== 'en-US'
-            ? '宽度不含留白，默认按原图 DPI，缺失按 96 DPI。细线会有双边，精细缺口请对照像素原边。'
-            : 'Width excludes margins. Leave blank for source DPI or 96 DPI if missing. Check thin cuts against Pixel edges.'}</span>
+          <label className="flex items-center gap-2">
+            {lang !== 'en-US' ? '切缝宽度 (mm)' : 'Kerf width (mm)'}
+            <input
+              type="number" min="0" max="1000000" step="any" placeholder="0" disabled={centerline}
+              className="h-8 w-20 px-2 rounded-eb-sm border border-eb-line-2 bg-eb-bg-2 text-eb-ui text-eb-text-1 placeholder:text-eb-text-3 disabled:opacity-50"
+              value={centerline ? '' : String(item.options.trace_kerf_mm ?? '')}
+              onChange={(e) => setOptions(item.id, { trace_kerf_mm: e.target.value })}
+            />
+          </label>
+          <span className="w-full">{lang !== 'en-US'
+            ? '宽度不含留白，留空按原图 DPI，缺失按 96 DPI。'
+            : 'Width excludes margins. Leave blank for image DPI (default 96). '}
+            {centerline
+              ? (lang !== 'en-US' ? '沿笔画中间走单线，可能有开放路径，不补偿切缝。'
+                : 'Traces stroke centers. Paths may be open. Kerf is off.')
+              : (lang !== 'en-US' ? '细线选中心线。填完整切缝宽度，外扩、内缩各一半。请勿重复补偿。'
+                : 'Use Centerline for strokes. Enter full kerf for half-width offsets. Do not compensate twice.')}
+          </span>
         </div>
       ) : null}
 
