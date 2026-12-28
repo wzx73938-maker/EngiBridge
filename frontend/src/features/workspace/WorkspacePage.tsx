@@ -1,5 +1,7 @@
 import {
+  Box,
   CheckCircle2,
+  Grid3X3,
   FileInput,
   FolderOpen,
   Layers,
@@ -10,11 +12,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { isMockMode } from '@/api';
 import { MOCK_SAMPLE_FILES } from '@/api/mock';
-import type { CadQuality, Category, TargetOption } from '@/api/types';
+import type { CadQuality, Category } from '@/api/types';
 import {
   Button,
   Kbd,
@@ -52,6 +54,13 @@ export type WorkspacePageProps = {
   onPickFiles: () => void;
 };
 
+const QUICK_TARGETS = ['step', 'brep', 'iges', 'stl', 'obj', 'vtu', 'msh_gmsh', 'glb', '3mf', 'vtk', 'dxf', 'svg', 'pdf', 'docx', 'png'];
+
+function targetRank(id: string) {
+  const index = QUICK_TARGETS.indexOf(id);
+  return index < 0 ? QUICK_TARGETS.length : index;
+}
+
 type CommonTargetChip = {
   id: string;
   label: string;
@@ -84,16 +93,6 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
   const reveal = useAppStore((s) => s.reveal);
 
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
-  const [batchCadQuality, setBatchCadQuality] = useState<CadQuality>(
-    settings.default_cad_quality,
-  );
-  const [batchStlAscii, setBatchStlAscii] = useState<boolean>(settings.default_stl_ascii);
-
-  useEffect(() => {
-    setBatchCadQuality(settings.default_cad_quality);
-    setBatchStlAscii(settings.default_stl_ascii);
-  }, [settings.default_cad_quality, settings.default_stl_ascii]);
-
   const formatListFor = (category: Category, fallback: string): string => {
     const exts = formats
       .filter((f) => f.category === category)
@@ -151,26 +150,32 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
       }
     }
     return Array.from(map.values())
-      .sort((a, b) => b.compatibleCount - a.compatibleCount || a.id.localeCompare(b.id))
+      .sort((a, b) => b.compatibleCount - a.compatibleCount ||
+        targetRank(a.id) - targetRank(b.id) || a.id.localeCompare(b.id))
       .slice(0, 10);
   }, [visibleItems]);
 
-  // Determine whether contextual CAD->Mesh or STL options capsule should be shown
-  const { showCadQuality, showStlEncoding } = useMemo(() => {
-    let cadToMesh = false;
-    let stlTarget = false;
-    for (const item of visibleItems) {
-      const srcCat = item.inspect?.source_format?.category;
-      const targetOpt = item.inspect?.targets.find((opt) => opt.format.id === item.targetFormat);
-      if (srcCat === 'cad' && targetOpt?.format.category === 'mesh') {
-        cadToMesh = true;
-      }
-      if (item.targetFormat === 'stl') {
-        stlTarget = true;
-      }
-    }
-    return { showCadQuality: cadToMesh, showStlEncoding: stlTarget };
-  }, [visibleItems]);
+  // Read the actual parameters, including overrides from presets and earlier visits.
+  const cadItems = visibleItems.filter((item) =>
+    item.inspect?.source_format?.category === 'cad' &&
+    item.inspect.targets.some((opt) =>
+      opt.format.id === item.targetFormat && (
+        opt.format.category === 'mesh' ||
+        opt.route.hops.some((hop) => hop.converter_id.startsWith('cad.gmsh_') &&
+          hop.converter_id.endsWith('volume_mesh'))
+      )),
+  );
+  const stlItems = visibleItems.filter((item) => item.targetFormat === 'stl');
+  const qualities = new Set(cadItems.map((item) => {
+    const q = item.options.cad_quality;
+    return q === 'draft' || q === 'high' || q === 'standard' ? q : settings.default_cad_quality;
+  }));
+  const encodings = new Set(stlItems.map((item) =>
+    (item.options.stl_ascii ?? settings.default_stl_ascii) ? 'ascii' : 'binary',
+  ));
+  const showCadQuality = cadItems.length > 0;
+  const showStlEncoding = stlItems.length > 0;
+  const mixed = lang === 'en-US' ? 'Mixed' : '混合';
 
   const counts = useMemo(() => {
     let ready = 0;
@@ -202,37 +207,14 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
     counts.running > 0 || activeBatch?.state === 'running' || activeBatch?.state === 'queued';
 
   const handleApplyCadQuality = (quality: CadQuality) => {
-    setBatchCadQuality(quality);
-    for (const item of workspaceItems) {
-      const srcCat = item.inspect?.source_format?.category;
-      const targetOpt = item.inspect?.targets.find((opt) => opt.format.id === item.targetFormat);
-      if (srcCat === 'cad' && targetOpt?.format.category === 'mesh') {
-        setWorkspaceItemOptions(item.id, { ...item.options, cad_quality: quality });
-      }
+    for (const item of cadItems) {
+      if (item.options.cad_quality !== quality) setWorkspaceItemOptions(item.id, { cad_quality: quality });
     }
   };
 
   const handleApplyStlAscii = (ascii: boolean) => {
-    setBatchStlAscii(ascii);
-    for (const item of workspaceItems) {
-      if (item.targetFormat === 'stl') {
-        setWorkspaceItemOptions(item.id, { ...item.options, stl_ascii: ascii });
-      }
-    }
-  };
-
-  const handleSelectItemTarget = (id: string, option: TargetOption) => {
-    setWorkspaceItemTarget(id, option.format.id);
-    const targetIsStl = option.format.id === 'stl';
-    const item = workspaceItems.find((it) => it.id === id);
-    const isCadToMesh =
-      item?.inspect?.source_format?.category === 'cad' && option.format.category === 'mesh';
-    if (isCadToMesh || targetIsStl) {
-      setWorkspaceItemOptions(id, {
-        ...(item?.options ?? {}),
-        cad_quality: batchCadQuality,
-        stl_ascii: batchStlAscii,
-      });
+    for (const item of stlItems) {
+      if (item.options.stl_ascii !== ascii) setWorkspaceItemOptions(item.id, { stl_ascii: ascii });
     }
   };
 
@@ -284,7 +266,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
               : { scale: isDraggingOver ? 1.01 : 1, opacity: isDraggingOver ? 0.92 : 0.75 }
           }
           transition={reduced ? reducedMotionTransition : springSnappy}
-          className="pointer-events-none absolute inset-0 eb-blueprint-grid"
+          className="pointer-events-none absolute inset-0 eb-blueprint-grid eb-drop-grid"
         />
 
         {CORNER_TICKS.map((tick) => (
@@ -310,15 +292,23 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
         ))}
 
         <div className="relative z-10 flex flex-col items-center text-center px-6 max-w-2xl">
-          <div
-            className={cn(
-              'h-16 w-16 rounded-eb-lg border flex items-center justify-center mb-6 transition-colors duration-200 ease-eb-out',
+          <div className="eb-file-stack relative flex items-center justify-center mb-8" aria-hidden="true">
+            <div className="eb-format-sheet -rotate-12 -translate-x-16">
+              <Box size={20} strokeWidth={1.5} />
+              <span>STEP</span>
+            </div>
+            <div className="eb-format-sheet rotate-12 translate-x-16">
+              <Grid3X3 size={20} strokeWidth={1.5} />
+              <span>VTU</span>
+            </div>
+            <div className={cn(
+              'relative h-20 w-16 flex items-center justify-center rounded-eb-lg shadow-eb-1 border',
               isDraggingOver
-                ? 'bg-eb-accent-soft border-eb-accent-line text-eb-accent'
-                : 'bg-eb-bg-2 border-eb-line-2 text-eb-text-1',
-            )}
-          >
-            <FileInput size={32} strokeWidth={1.5} aria-hidden="true" />
+                ? 'bg-eb-accent text-eb-on-accent border-eb-accent-line'
+                : 'bg-eb-bg-3 border-eb-line-3 text-eb-text-1',
+            )}>
+              <FileInput size={32} strokeWidth={1.5} />
+            </div>
           </div>
 
           <h1 className="text-eb-hero font-semibold tracking-tight text-eb-text-1">
@@ -327,27 +317,31 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
               : tText(t, lang, 'workspace.dropTitle', '拖入工程文件', 'Drop Engineering Files')}
           </h1>
 
-          <p className="mt-2 text-eb-ui text-eb-text-2 text-balance">
+          <p className="mt-3 text-eb-body text-eb-text-2 text-balance">
             {tText(
               t,
               lang,
               'workspace.dropSubtitle',
-              '支持 40+ 种 CAD / 网格 / CAE 仿真 / 工程图纸 / 科学计算数据格式 · 多文件异构并发直出',
-              'Supports 40+ CAD / Mesh / CAE / Drawing / Scientific Data formats · Multi-file concurrent batching',
+              '可同时添加多种格式，为每个文件单独选择输出格式。',
+              'Add different file types together and choose an output format for each.',
             )}
           </p>
 
           <div className="mt-6 flex items-center gap-3">
-            <Button variant="primary" size="lg" onClick={onPickFiles}>
+            <Button variant="primary" size="lg" className="px-5 rounded-eb-full" onClick={onPickFiles}>
               <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
               <span>{tText(t, lang, 'workspace.selectFiles', '选择文件', 'Select Files')}</span>
-              <Kbd className="ml-1 bg-eb-bg-0/20 border-eb-on-accent/20 text-eb-on-accent">
-                Ctrl+O
+              <Kbd className="ml-1 bg-transparent border-eb-on-accent/20 text-eb-on-accent">
+                {settings.shortcuts.open_files || 'Ctrl+O'}
               </Kbd>
             </Button>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-10 flex flex-wrap items-center justify-center gap-2">
+            <span className="mr-1 text-eb-caption text-eb-text-2">
+              <span className="font-mono eb-tabular">{formats.length || 53}</span>
+              {lang === 'en-US' ? ' formats' : ' 种格式'}
+            </span>
             {CATEGORY_CAPSULES.map((cat) => (
               <Tooltip
                 key={cat.id}
@@ -355,7 +349,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
                 side="bottom"
               >
                 <span tabIndex={0} className="rounded-eb-full">
-                  <Tag category={cat.id}>{categoryLabel(cat.id, t, lang)}</Tag>
+                  <Tag className="h-7 px-3" category={cat.id}>{categoryLabel(cat.id, t, lang)}</Tag>
                 </span>
               </Tooltip>
             ))}
@@ -415,13 +409,13 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
   return (
     <section
       aria-label={tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
-      className="flex-1 min-h-0 flex flex-col gap-4 overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col gap-4"
     >
       {/* Top Batch Unified Target Bar */}
-      <div className="rounded-eb-lg border border-eb-line-1 bg-eb-bg-1 p-3.5 flex flex-col gap-3 shrink-0">
+      <div className="flex flex-col gap-3 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-eb-title font-semibold text-eb-text-1">
+          <div className="flex items-baseline gap-3">
+            <h1 className="text-eb-panel font-semibold tracking-tight text-eb-text-1">
               {tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
             </h1>
             <span className="font-mono eb-tabular text-eb-caption text-eb-text-3">
@@ -446,14 +440,16 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
         </div>
 
         {/* Common Targets 1-click bar + Contextual Param Capsule */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-eb-line-1">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <span className="text-eb-caption text-eb-text-3 mr-1 select-none shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-eb-line-1">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-eb-caption text-eb-text-2 mr-1 select-none shrink-0">
               {tText(t, lang, 'workspace.batchTargetLabel', '批量统一目标', 'Batch target')}:
             </span>
             {commonTargets.length === 0 ? (
               <span className="text-eb-caption text-eb-text-3">
-                {tText(t, lang, 'workspace.inspecting', '正在识别格式…', 'Inspecting formats…')}
+                {visibleItems.some((item) => !item.inspect && !item.inspectError)
+                  ? tText(t, lang, 'workspace.inspecting', '正在识别格式…', 'Inspecting formats…')
+                  : tText(t, lang, 'workspace.noTargets', '无可用转换目标', 'No available targets')}
               </span>
             ) : (
               commonTargets.map((chip) => {
@@ -473,8 +469,9 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
                     <button
                       type="button"
                       disabled={isBatchRunning}
+                      aria-pressed={allSelected}
                       onClick={() => {
-                        setAllCompatibleTargets(chip.id);
+                        setAllCompatibleTargets(chip.id, undefined, categoryFilter === 'all' ? undefined : categoryFilter);
                         toast.info(
                           tText(
                             t,
@@ -486,7 +483,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
                         );
                       }}
                       className={cn(
-                        'inline-flex items-center gap-1.5 h-7 px-2.5 rounded-eb-sm border text-eb-caption cursor-pointer select-none',
+                        'inline-flex items-center gap-1.5 h-7 px-2 rounded-eb-md border text-eb-caption cursor-pointer select-none',
                         'transition-colors duration-120 ease-eb-out disabled:opacity-45 disabled:cursor-not-allowed',
                         allSelected
                           ? 'border-eb-accent-line bg-eb-accent-soft text-eb-text-1'
@@ -512,17 +509,18 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
           {showCadQuality || showStlEncoding ? (
             <div
               data-testid="workspace-param-capsule"
-              className="flex flex-wrap items-center gap-3 px-2.5 py-1 rounded-eb-md border border-eb-line-1 bg-eb-bg-0 shrink-0"
+              className="flex flex-wrap items-center gap-4 min-w-0"
             >
               {showCadQuality ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-eb-caption text-eb-text-3 select-none">
+                  <span className="text-eb-caption text-eb-text-2 select-none">
                     {tText(t, lang, 'workspace.cadQuality', 'CAD 离散精度', 'CAD Quality')}
+                    {qualities.size > 1 ? <span className="ml-2 text-eb-text-1">{mixed}</span> : null}
                   </span>
                   <SegmentedControl
                     aria-label={tText(t, lang, 'workspace.cadQuality', 'CAD 离散精度', 'CAD Quality')}
                     layoutId="eb-workspace-cad-quality"
-                    value={batchCadQuality}
+                    value={qualities.size === 1 ? [...qualities][0] ?? null : null}
                     onValueChange={handleApplyCadQuality}
                     options={cadQualityOptions}
                   />
@@ -531,13 +529,14 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
 
               {showStlEncoding ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-eb-caption text-eb-text-3 select-none">
+                  <span className="text-eb-caption text-eb-text-2 select-none">
                     {tText(t, lang, 'workspace.stlEncoding', 'STL 编码', 'STL Encoding')}
+                    {encodings.size > 1 ? <span className="ml-2 text-eb-text-1">{mixed}</span> : null}
                   </span>
                   <SegmentedControl
                     aria-label={tText(t, lang, 'workspace.stlEncoding', 'STL 编码', 'STL Encoding')}
                     layoutId="eb-workspace-stl-encoding"
-                    value={batchStlAscii ? 'ascii' : 'binary'}
+                    value={encodings.size === 1 ? [...encodings][0] ?? null : null}
                     onValueChange={(v) => handleApplyStlAscii(v === 'ascii')}
                     options={stlEncodingOptions}
                   />
@@ -549,7 +548,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
       </div>
 
       {/* Queue Rows List */}
-      <ScrollArea className="flex-1 min-h-0 -mr-2 pr-2" viewportClassName="*:w-full *:table-fixed">
+      <ScrollArea className="flex-1 min-h-0" viewportClassName="*:w-full *:table-fixed">
         {visibleItems.length === 0 ? (
           <div className="h-48 rounded-eb-lg border border-eb-line-1 bg-eb-bg-1 flex flex-col items-center justify-center gap-3 text-center px-6">
             <p className="text-eb-ui text-eb-text-2">
@@ -560,7 +559,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-col gap-2 pb-2">
+          <div className="flex flex-col gap-3 pb-2">
             <AnimatePresence initial={false}>
               {visibleItems.map((item, idx) => (
                 <WorkspaceItemRow
@@ -568,7 +567,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
                   item={item}
                   index={idx}
                   compact={settings.compact_mode}
-                  onSelectTarget={handleSelectItemTarget}
+                  onSelectTarget={(id, option) => setWorkspaceItemTarget(id, option.format.id)}
                   onRemove={removeWorkspaceItem}
                   onReveal={(path) => void handleRevealPath(path)}
                   onRetry={(id) => void retryFailedWorkspaceItems(id)}
@@ -580,16 +579,16 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
       </ScrollArea>
 
       {/* Bottom Sticky Action Bar */}
-      <div className="rounded-eb-lg border border-eb-line-2 bg-eb-bg-1 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="eb-glass rounded-eb-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
         {/* Status Summary */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-eb-caption text-eb-text-2 font-mono eb-tabular">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-eb-caption text-eb-text-2 font-mono eb-tabular">
           <span>
             {tText(
               t,
               lang,
               'workspace.readyConcurrencySummary',
-              `已就绪 ${counts.ready} 个文件 · 并发数 ${settings.max_concurrency}`,
-              `${counts.ready} ready · concurrency ${settings.max_concurrency}`,
+              `就绪 ${counts.ready}`,
+              `${counts.ready} ready`,
             )}
           </span>
           {counts.running > 0 ? (
@@ -613,7 +612,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
         </div>
 
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <Button variant="secondary" size="sm" onClick={onPickFiles}>
             <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>{tText(t, lang, 'workspace.addFiles', '追加文件', 'Add Files')}</span>

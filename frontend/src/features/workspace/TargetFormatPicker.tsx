@@ -1,5 +1,6 @@
 import { Check, ChevronDown, Lock } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { TargetOption } from '@/api/types';
 import { FidelityBadge, ScrollArea, Tooltip } from '@/components/ui';
 import { useI18n } from '@/i18n';
@@ -23,7 +24,7 @@ export function TargetFormatPicker({
 }: TargetFormatPickerProps) {
   const { lang, t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [openUpward, setOpenUpward] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listboxId = useId();
@@ -32,17 +33,50 @@ export function TargetFormatPicker({
   const availableTargets = targets.filter((opt) => opt.available);
   const unavailableTargets = targets.filter((opt) => !opt.available);
 
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const trigger = triggerRef.current;
+    if (!open || !menu || !trigger) return;
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom;
+      const up = below < menu.offsetHeight + 8 && rect.top > below;
+      menu.style.top = (up ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4) + 'px';
+      menu.style.right = Math.max(8, window.innerWidth - rect.right) + 'px';
+    };
+    place();
+    const selected = menu.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?? menu.querySelector<HTMLElement>('[role="option"]');
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView?.({ block: 'nearest' });
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      if (!containerRef.current?.contains(event.target as Node) &&
+          !menuRef.current?.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const choices = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+        if (!choices.length) return;
+        event.preventDefault();
+        const index = choices.findIndex((el) => el === document.activeElement);
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        choices[(index + delta + choices.length) % choices.length]?.focus();
+      }
+      if (event.key === 'Escape' || event.key === 'Tab') {
         event.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();
@@ -59,11 +93,6 @@ export function TargetFormatPicker({
   const handleToggle = () => {
     if (disabled || targets.length === 0) {
       return;
-    }
-    if (!open && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      setOpenUpward(spaceBelow < 260 && rect.top > 240);
     }
     setOpen((prev) => !prev);
   };
@@ -117,17 +146,15 @@ export function TargetFormatPicker({
         />
       </button>
 
-      {open ? (
+      {open ? createPortal(
         <div
+          ref={menuRef}
           id={listboxId}
           role="listbox"
           aria-label={tText(t, lang, 'workspace.targetList', '可选目标格式', 'Available targets')}
-          className={cn(
-            'absolute right-0 z-50 w-72 rounded-eb-md border border-eb-line-2 bg-eb-bg-2 shadow-eb-2 overflow-hidden',
-            openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5',
-          )}
+          className="fixed z-50 w-80 rounded-eb-lg border border-eb-line-2 bg-eb-bg-2 shadow-eb-2 overflow-hidden"
         >
-          <ScrollArea className="max-h-64">
+          <ScrollArea viewportClassName="max-h-64 *:table-fixed *:w-full">
             <div className="p-1.5 flex flex-col gap-0.5">
               {availableTargets.length === 0 ? (
                 <div className="px-2.5 py-3 text-center text-eb-caption text-eb-text-3">
@@ -143,6 +170,7 @@ export function TargetFormatPicker({
                       role="option"
                       aria-selected={isSelected}
                       onClick={() => {
+                        triggerRef.current?.focus();
                         onSelect(option);
                         setOpen(false);
                       }}
@@ -216,7 +244,8 @@ export function TargetFormatPicker({
               ) : null}
             </div>
           </ScrollArea>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </div>
   );

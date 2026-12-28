@@ -164,3 +164,36 @@
     animation: none;
   }
 }
+
+.eb-drop-grid {
+  mask-image: radial-gradient(ellipse at center, transparent, var(--eb-text-1));
+}
+
+.eb-format-sheet {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 64px;
+  height: 80px;
+  margin-top: 16px;
+  border-radius: var(--eb-r-lg);
+  background: linear-gradient(var(--eb-bg-2), var(--eb-bg-1));
+  border: 1px solid var(--eb-line-2);
+  box-shadow: var(--eb-shadow-1);
+  color: var(--eb-text-2);
+  font: 500 var(--eb-fs-caption)/var(--eb-lh-caption) var(--eb-font-mono);
+  letter-spacing: 0.04em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .eb-file-stack {
+    transition: transform var(--eb-dur-2) var(--eb-ease-out);
+  }
+
+  [data-dragging="true"] .eb-file-stack {
+    transform: translateY(-4px);
+  }
+}

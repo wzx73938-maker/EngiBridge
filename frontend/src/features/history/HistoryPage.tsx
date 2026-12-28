@@ -317,7 +317,7 @@ export function HistoryPage() {
       </div>
 
       {/* Records List */}
-      <ScrollArea className="flex-1 min-h-0 -mr-2 pr-2">
+      <ScrollArea className="flex-1 min-h-0">
         {historyLoading && history.length === 0 ? (
           <div className="flex flex-col gap-2">
             {Array.from({ length: 5 }, (_, idx) => (

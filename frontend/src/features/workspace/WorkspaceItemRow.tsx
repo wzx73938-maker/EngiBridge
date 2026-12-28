@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  CheckCircle2,
   ArrowRight,
   FolderOpen,
   RotateCcw,
@@ -178,7 +179,7 @@ export function WorkspaceItemRow({
   })();
 
   const showProgressBar =
-    isInspecting || isRunning || isSucceeded || status === 'failed' || isCancelled;
+    isInspecting || isRunning || status === 'failed' || isCancelled;
 
   return (
     <motion.article
@@ -194,33 +195,33 @@ export function WorkspaceItemRow({
           : { duration: 0.16, delay: staggerDelay(index), ease: [0.16, 1, 0.3, 1] }
       }
       className={cn(
-        'rounded-eb-md border bg-eb-bg-1 transition-colors duration-120',
+        'rounded-eb-lg border bg-eb-bg-1 transition-colors duration-120',
         isRunning
           ? 'border-eb-accent-line'
           : isFailed
             ? 'border-eb-danger/40'
             : 'border-eb-line-1 hover:border-eb-line-2',
-        compact ? 'px-3.5 py-2.5' : 'px-4 py-3',
+        compact ? 'px-3 py-2' : 'px-5 py-4',
       )}
     >
       {/* Primary Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Left: Category dot + source ext + filename + size */}
-        <div className="min-w-0 flex-1 flex items-center gap-2.5">
+        <div className="min-w-0 flex-1 flex items-center gap-3">
           <span
             aria-hidden="true"
             style={{ backgroundColor: catColor }}
-            className="h-2 w-2 rounded-eb-full shrink-0"
+            className="h-1.5 w-1.5 rounded-eb-full shrink-0"
           />
 
-          <span className="inline-flex items-center h-6 px-2 rounded-eb-xs border border-eb-line-2 bg-eb-bg-2 eb-ext-label text-eb-caption font-semibold text-eb-text-1 shrink-0">
+          <span className="inline-flex items-center h-10 px-3 rounded-eb-md border border-eb-line-2 bg-eb-bg-2 eb-ext-label text-eb-caption font-semibold text-eb-text-1 shrink-0">
             {sourceFormat?.id ?? (isInspecting ? '...' : '?')}
           </span>
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <Tooltip content={item.sourcePath} side="top">
-                <span className="text-eb-ui font-medium text-eb-text-1 truncate">
+                <span className="text-eb-body font-medium text-eb-text-1 truncate">
                   {middleEllipsis(item.fileName, 40)}
                 </span>
               </Tooltip>
@@ -233,7 +234,7 @@ export function WorkspaceItemRow({
 
             {/* Route hops + Loss warning OR Error text OR Offline missing-engine guidance */}
             {errorText ? (
-              <p className="mt-0.5 text-eb-caption text-eb-danger truncate">{errorText}</p>
+              <p className="mt-1 text-eb-caption text-eb-danger wrap-anywhere">{errorText}</p>
             ) : missingHint ? (
               <Tooltip content={missingHint} side="top">
                 <p className="mt-0.5 inline-flex items-center gap-1.5 text-eb-caption text-eb-warning max-w-full">
@@ -242,8 +243,8 @@ export function WorkspaceItemRow({
                 </p>
               </Tooltip>
             ) : routeHops.length >= 2 ? (
-              <div className="mt-0.5 flex items-center gap-1.5 text-eb-caption text-eb-text-3">
-                <span className="inline-flex items-center gap-1 font-mono">
+              <div className="mt-1 flex items-center gap-2 text-eb-caption text-eb-text-2">
+                <span className="inline-flex flex-wrap items-center gap-1 font-mono">
                   {routeHops.map((hop, idx) => (
                     <span key={`${hop}-${idx}`} className="inline-flex items-center gap-1">
                       <span className="uppercase">{hop}</span>
@@ -427,6 +428,18 @@ export function WorkspaceItemRow({
             ? (lang !== 'en-US' ? '预览图按画布缩放，不用于定尺寸' : 'Scaled preview, not to physical size')
             : (lang !== 'en-US' ? '每页一张图片' : 'One image per page')}</span>
         </div>
+      ) : null}
+
+      {isSucceeded && outputPath ? (
+        <Tooltip content={outputPath} side="top">
+          <div className="mt-2 flex min-w-0 items-center gap-2 text-eb-caption">
+            <CheckCircle2 className="text-eb-success shrink-0" size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span className="shrink-0 text-eb-text-2">{statusMeta.label}</span>
+            <span tabIndex={0} className="truncate font-mono select-text">
+              {outputPath.split(/[\\/]/).pop()}
+            </span>
+          </div>
+        </Tooltip>
       ) : null}
 
       {/* Progress & Stage Footer */}

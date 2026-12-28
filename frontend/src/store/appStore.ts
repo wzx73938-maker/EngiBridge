@@ -272,7 +272,7 @@ export type AppState = {
   clearCompletedWorkspaceItems: () => void;
   setWorkspaceItemTarget: (id: string, targetFormat: string) => void;
   setWorkspaceItemOptions: (id: string, options: Record<string, unknown>) => void;
-  setAllCompatibleTargets: (targetFormat: string, options?: Record<string, unknown>) => void;
+  setAllCompatibleTargets: (targetFormat: string, options?: Record<string, unknown>, category?: Category) => void;
   startWorkspaceBatch: (ids?: ReadonlySet<string>) => Promise<void>;
   cancelWorkspaceBatch: () => Promise<void>;
   retryFailedWorkspaceItems: (id?: string) => Promise<void>;
@@ -644,12 +644,13 @@ function createStoreConfig(api: EngiBridgeApi) {
       }));
     },
 
-    setAllCompatibleTargets(targetFormat, options) {
+    setAllCompatibleTargets(targetFormat, options, category) {
       set((prev) => ({
         workspaceItems: prev.workspaceItems.map((item) => {
           if (item.job && (item.job.state === 'running' || item.job.state === 'queued')) {
             return item;
           }
+          if (category && item.inspect?.source_format?.category !== category) return item;
           const supported = item.inspect?.targets.some(
             (t) => t.format.id === targetFormat && t.available,
           );

@@ -218,7 +218,7 @@ export function PresetsPage() {
       </div>
 
       {/* Preset Cards Grid */}
-      <ScrollArea className="flex-1 min-h-0 -mr-2 pr-2">
+      <ScrollArea className="flex-1 min-h-0">
         {presets.length === 0 ? (
           <div className="h-64 rounded-eb-lg border border-eb-line-1 bg-eb-bg-1 flex flex-col items-center justify-center text-center px-6 gap-3">
             <p className="text-eb-body text-eb-text-2">

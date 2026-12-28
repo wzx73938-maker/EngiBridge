@@ -50,12 +50,12 @@ export function SidebarNav() {
     <aside
       aria-label={t('nav.primaryLabel')}
       className={cn(
-        'shrink-0 h-full flex flex-col justify-between border-r border-eb-line-1 bg-eb-bg-1 select-none',
-        'transition-[width] duration-200 ease-eb-out',
-        collapsed ? 'w-15' : 'w-50',
+        'shrink-0 h-full flex flex-col justify-between border-r border-eb-line-1 bg-eb-bg-1/80 select-none',
+        'motion-safe:transition-[width] motion-safe:duration-200 ease-eb-out',
+        collapsed ? 'w-16' : 'w-48',
       )}
     >
-      <nav className="flex flex-col gap-1 p-2 pt-3">
+      <nav className="flex flex-col gap-1 p-3 pt-5">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activePage === item.id;
@@ -69,11 +69,11 @@ export function SidebarNav() {
               aria-current={active ? 'page' : undefined}
               aria-label={collapsed ? label : undefined}
               className={cn(
-                'relative w-full h-9 rounded-eb-md flex items-center cursor-pointer',
+                'relative w-full h-10 rounded-eb-md flex items-center cursor-pointer',
                 'transition-colors duration-120 ease-eb-out',
                 collapsed ? 'justify-center px-0' : 'justify-between px-3',
                 active
-                  ? 'bg-eb-bg-2 text-eb-text-1 font-medium'
+                  ? 'text-eb-text-1 font-semibold'
                   : 'text-eb-text-2 hover:bg-eb-bg-2/70 hover:text-eb-text-1',
               )}
             >
@@ -82,21 +82,21 @@ export function SidebarNav() {
                   layoutId="eb-sidebar-active"
                   transition={reduced ? reducedMotionTransition : springLayout}
                   aria-hidden="true"
-                  className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-eb-full bg-eb-accent"
+                  className="absolute inset-0 rounded-eb-md bg-eb-bg-3 border border-eb-line-1"
                 />
               ) : null}
 
-              <span className="inline-flex items-center gap-2.5 min-w-0">
+              <span className="relative inline-flex items-center gap-3 min-w-0">
                 <Icon
                   size={16}
                   strokeWidth={1.5}
                   className={cn(
                     'shrink-0 transition-colors duration-120',
-                    active ? 'text-eb-accent' : 'text-eb-text-3',
+                    active ? 'text-eb-accent' : 'text-eb-text-2',
                   )}
                   aria-hidden="true"
                 />
-                {!collapsed ? <span className="text-eb-ui truncate">{label}</span> : null}
+                {!collapsed ? <span className="text-eb-body truncate">{label}</span> : null}
               </span>
 
               {item.id === 'workspace' && queueCount > 0 ? (
@@ -111,7 +111,7 @@ export function SidebarNav() {
                 ) : (
                   <span
                     className={cn(
-                      'px-1.5 h-5 min-w-5 rounded-eb-full inline-flex items-center justify-center font-mono eb-tabular text-eb-caption',
+                      'relative px-1.5 h-5 min-w-5 rounded-eb-full inline-flex items-center justify-center font-mono eb-tabular text-eb-caption',
                       hasRunning
                         ? 'bg-eb-accent-soft text-eb-accent border border-eb-accent-line'
                         : 'bg-eb-bg-3 text-eb-text-2',
@@ -123,7 +123,7 @@ export function SidebarNav() {
               ) : null}
 
               {item.id === 'engines' && !collapsed && engines.length > 0 ? (
-                <span className="font-mono eb-tabular text-eb-caption text-eb-text-3">
+                <span className="relative font-mono eb-tabular text-eb-caption text-eb-text-2">
                   {readyEngines}/{engines.length}
                 </span>
               ) : null}
@@ -147,7 +147,7 @@ export function SidebarNav() {
             onClick={toggleSidebar}
             aria-label={collapsed ? t('nav.expand') : t('nav.collapse')}
             className={cn(
-              'w-full h-8 rounded-eb-sm flex items-center text-eb-text-3 hover:text-eb-text-1 hover:bg-eb-bg-2 transition-colors duration-120 cursor-pointer',
+              'w-full h-8 rounded-eb-sm flex items-center text-eb-text-2 hover:text-eb-text-1 hover:bg-eb-bg-2 transition-colors duration-120 cursor-pointer',
               collapsed ? 'justify-center px-0' : 'gap-2 px-3',
             )}
           >

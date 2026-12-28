@@ -67,8 +67,8 @@ export function TitleBar({
           className="inline-flex items-center gap-2 rounded-eb-sm px-1 py-1 text-left cursor-pointer hover:opacity-90 transition-opacity duration-120 shrink-0"
         >
           <svg
-            width="16"
-            height="16"
+            width="20"
+            height="20"
             viewBox="0 0 16 16"
             fill="none"
             aria-hidden="true"
@@ -79,7 +79,7 @@ export function TitleBar({
               stroke="var(--eb-text-1)"
               strokeWidth="1.4"
             />
-            <circle cx="8" cy="8" r="2" fill="var(--eb-accent)" />
+            <circle cx="8" cy="8" r="2" fill="var(--eb-text-1)" />
           </svg>
           <span className="text-eb-body font-semibold tracking-tight text-eb-text-1">
             EngiBridge

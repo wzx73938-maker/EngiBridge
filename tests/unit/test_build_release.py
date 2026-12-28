@@ -2,6 +2,7 @@
 
 import runpy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +51,23 @@ def test_frozen_check_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         assert env["ENGIBRIDGE_DISABLE_EXTERNAL_APPS"] == "1"
         raise Checked
 
-    monkeypatch.setattr(build["subprocess"], "Popen", inspect)
+    # Imported CAD libraries can use subprocess for Windows version detection.
+    namespace = build["smoke_test_frozen_exe"].__globals__
+    monkeypatch.setitem(namespace, "subprocess", SimpleNamespace(Popen=inspect))
     with pytest.raises(Checked):
         build["smoke_test_frozen_exe"](tmp_path / "EngiBridge.exe")
+
+
+def test_packaging_avoids_blocking_windows_wmi_probe() -> None:
+    # A stalled WMI provider can hang platform.machine() during mesh worker imports.
+    import ast
+
+    spec = Path(__file__).parents[2] / "packaging" / "engibridge.spec"
+    tree = ast.parse(spec.read_text(encoding="utf-8"))
+    exclusions = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "excludes" for t in node.targets)
+    )
+    assert "_wmi" in ast.literal_eval(exclusions)

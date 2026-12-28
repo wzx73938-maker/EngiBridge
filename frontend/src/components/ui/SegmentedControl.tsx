@@ -12,7 +12,7 @@ export type SegmentOption<T extends string = string> = {
 
 export type SegmentedControlProps<T extends string = string> = {
   options: readonly SegmentOption<T>[];
-  value: T;
+  value: T | null;
   onValueChange: (value: T) => void;
   'aria-label': string;
   layoutId?: string;
@@ -49,7 +49,7 @@ export function SegmentedControl<T extends string = string>({
   return (
     <ToggleGroup.Root
       type="single"
-      value={value}
+      value={value ?? ''}
       aria-label={ariaLabel}
       onValueChange={(next) => {
         if (next) {
@@ -58,7 +58,7 @@ export function SegmentedControl<T extends string = string>({
       }}
       onKeyDown={handleKeyDown}
       className={cn(
-        'inline-flex items-center gap-1 p-1 rounded-eb-md bg-eb-bg-1 border border-eb-line-1 select-none',
+        'inline-flex items-center gap-1 p-1 rounded-eb-md bg-eb-bg-0 border border-eb-line-1 select-none',
         className,
       )}
     >
@@ -73,7 +73,7 @@ export function SegmentedControl<T extends string = string>({
             className={cn(
               'relative inline-flex items-center gap-1 h-7 px-2 rounded-eb-sm',
               'text-eb-caption font-medium cursor-pointer transition-colors duration-120 ease-eb-out whitespace-nowrap',
-              active ? 'text-eb-text-1' : 'text-eb-text-3 hover:text-eb-text-2',
+              active ? 'text-eb-text-1' : 'text-eb-text-2 hover:text-eb-text-1',
             )}
           >
             {active ? (
@@ -81,7 +81,7 @@ export function SegmentedControl<T extends string = string>({
                 layoutId={layoutId}
                 transition={reduced ? reducedMotionTransition : springLayout}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-eb-sm bg-eb-bg-3 border border-eb-line-2"
+                className="absolute inset-0 rounded-eb-sm bg-eb-bg-3 border border-eb-line-2 shadow-eb-1"
               />
             ) : null}
             <span className="relative z-10">{opt.label}</span>

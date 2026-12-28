@@ -12,7 +12,7 @@ export function Toaster() {
     <SonnerToaster
       theme="dark"
       position="bottom-right"
-      offset={36}
+      offset={{ bottom: 'calc(7rem + var(--eb-space-panel))', right: 'var(--eb-space-panel)' }}
       style={TOASTER_VARS}
       toastOptions={{
         style: {

@@ -98,6 +98,8 @@ binaries = [
 ]
 
 excludes = [
+    # Use platform.py native Windows fallback if WMI is stalled during worker imports.
+    "_wmi",
     # Dev & test tooling
     "pytest",
     "_pytest",

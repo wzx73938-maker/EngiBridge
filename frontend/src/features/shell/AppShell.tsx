@@ -54,7 +54,7 @@ export function AppShell({
 
         <div className="flex-1 min-h-0 flex overflow-hidden">
           <SidebarNav />
-          <main className="relative flex-1 min-h-0 overflow-hidden eb-panel-pad flex flex-col">
+          <main className="relative flex-1 min-w-0 min-h-0 overflow-hidden eb-panel-pad flex flex-col">
             {children}
           </main>
         </div>

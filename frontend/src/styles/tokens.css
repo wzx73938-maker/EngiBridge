@@ -21,11 +21,11 @@
   --eb-text-3: #6B7483;
 
   /* Default Industrial Accent: Signal Orange */
-  --eb-accent: #FF5A1F;
-  --eb-accent-hover: #FF7340;
-  --eb-accent-soft: rgba(255, 90, 31, 0.14);
-  --eb-accent-line: rgba(255, 90, 31, 0.48);
-  --eb-on-accent: #FFFFFF;
+  --eb-accent: #FF7A1A;
+  --eb-accent-hover: #FF8F3D;
+  --eb-accent-soft: rgba(255, 122, 26, 0.12);
+  --eb-accent-line: rgba(255, 122, 26, 0.45);
+  --eb-on-accent: #140A02;
 
   /* Semantic Status */
   --eb-success: #3CCB7F;
@@ -111,8 +111,8 @@
   --eb-text-2: #4B5565;
   --eb-text-3: #7A8496;
 
-  --eb-accent: #DC4711;
-  --eb-accent-hover: #C23C0C;
+  --eb-accent: #C23C0C;
+  --eb-accent-hover: color-mix(in srgb, var(--eb-accent) 90%, var(--eb-text-1));
   --eb-accent-soft: rgba(220, 71, 17, 0.10);
   --eb-accent-line: rgba(220, 71, 17, 0.42);
   --eb-on-accent: #FFFFFF;
@@ -142,11 +142,11 @@
 
 /* 5 Calibrated Industrial Accent Palettes — Dark Variants */
 [data-accent="signal-orange"] {
-  --eb-accent: #FF5A1F;
-  --eb-accent-hover: #FF7340;
-  --eb-accent-soft: rgba(255, 90, 31, 0.14);
-  --eb-accent-line: rgba(255, 90, 31, 0.48);
-  --eb-on-accent: #FFFFFF;
+  --eb-accent: #FF7A1A;
+  --eb-accent-hover: #FF8F3D;
+  --eb-accent-soft: rgba(255, 122, 26, 0.12);
+  --eb-accent-line: rgba(255, 122, 26, 0.45);
+  --eb-on-accent: #140A02;
 }
 
 [data-accent="blueprint-blue"] {
@@ -184,8 +184,8 @@
 /* 5 Calibrated Industrial Accent Palettes — Light Variants */
 [data-theme="light"][data-accent="signal-orange"],
 [data-theme="light"] [data-accent="signal-orange"] {
-  --eb-accent: #DC4711;
-  --eb-accent-hover: #C23C0C;
+  --eb-accent: #C23C0C;
+  --eb-accent-hover: color-mix(in srgb, var(--eb-accent) 90%, var(--eb-text-1));
   --eb-accent-soft: rgba(220, 71, 17, 0.10);
   --eb-accent-line: rgba(220, 71, 17, 0.42);
   --eb-on-accent: #FFFFFF;
@@ -235,6 +235,7 @@
 }
 
 @theme inline {
+  --spacing: 4px;
   /* Colors */
   --color-eb-bg-0: var(--eb-bg-0);
   --color-eb-bg-1: var(--eb-bg-1);
