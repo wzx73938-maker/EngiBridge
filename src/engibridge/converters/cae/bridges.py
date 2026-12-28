@@ -81,6 +81,33 @@ def _triangulate_face(face: tuple[int, ...]) -> list[tuple[int, int, int]]:
 _TETRA_MIDS = {(0, 1): 4, (1, 2): 5, (0, 2): 6, (0, 3): 7, (1, 3): 8, (2, 3): 9}
 
 
+# meshio uses the VTK ordering for the 12 edge nodes and six face centres.
+_HEX_MIDS = {
+    (0, 1): 8,
+    (1, 2): 9,
+    (2, 3): 10,
+    (0, 3): 11,
+    (4, 5): 12,
+    (5, 6): 13,
+    (6, 7): 14,
+    (4, 7): 15,
+    (0, 4): 16,
+    (1, 5): 17,
+    (2, 6): 18,
+    (3, 7): 19,
+}
+_HEX_CENTRES = (24, 25, 22, 21, 23, 20)
+
+
+def _split_quad(face: tuple[int, ...]) -> list[tuple[int, int, int]]:
+    a, b, c, d, ab, bc, cd, da = face[:8]
+    corners = [(a, ab, da), (b, bc, ab), (c, cd, bc), (d, da, cd)]
+    if len(face) == 9:
+        mid = face[8]
+        return corners + [(ab, bc, mid), (bc, cd, mid), (cd, da, mid), (da, ab, mid)]
+    return corners + [(ab, bc, cd), (ab, cd, da)]
+
+
 def _split_quadratic(face: tuple[int, ...]) -> list[tuple[int, int, int]]:
     a, b, c, ab, bc, ca = face
     return [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
@@ -112,17 +139,20 @@ def _extract_surface_triangles(mesh: Any, points: Any = None) -> list[tuple[int,
             inward = np.einsum("ij,ij->i", normal, points[data[:, opposite]] - origin) > 0
         for elem, flip in zip(data, inward, strict=True):
             elem_ints = [int(v) for v in elem]
-            for tmpl in templates:
+            for face_id, tmpl in enumerate(templates):
                 corners = tmpl[::-1] if flip else tmpl
                 face = tuple(elem_ints[i] for i in corners)
                 key = tuple(sorted(face))
                 volume_face_counts[key] = volume_face_counts.get(key, 0) + 1
                 if key not in volume_face_oriented:
-                    if ctype == "tetra10":
+                    if ctype in ("tetra10", "hexahedron20", "hexahedron27"):
+                        mids = _TETRA_MIDS if ctype == "tetra10" else _HEX_MIDS
                         face += tuple(
-                            elem_ints[_TETRA_MIDS[min(i, j), max(i, j)]]
+                            elem_ints[mids[min(i, j), max(i, j)]]
                             for i, j in zip(corners, corners[1:] + corners[:1], strict=True)
                         )
+                        if ctype == "hexahedron27":
+                            face += (elem_ints[_HEX_CENTRES[face_id]],)
                     volume_face_oriented[key] = face
 
     triangles: list[tuple[int, int, int]] = []
@@ -130,11 +160,12 @@ def _extract_surface_triangles(mesh: Any, points: Any = None) -> list[tuple[int,
         for key, count in volume_face_counts.items():
             if count == 1:
                 boundary = volume_face_oriented[key]
-                triangles.extend(
-                    _split_quadratic(boundary)
-                    if len(boundary) == 6
-                    else _triangulate_face(boundary)
-                )
+                if len(boundary) == 6:
+                    triangles.extend(_split_quadratic(boundary))
+                elif len(boundary) in (8, 9):
+                    triangles.extend(_split_quad(boundary))
+                else:
+                    triangles.extend(_triangulate_face(boundary))
         if triangles:
             return triangles
 
@@ -151,19 +182,8 @@ def _extract_surface_triangles(mesh: Any, points: Any = None) -> list[tuple[int,
                     triangles.extend(_split_quadratic(tuple(map(int, elem[:6]))))
         elif ctype in ("quad", "quad8", "quad9"):
             for elem in data:
-                a, b, c, d = int(elem[0]), int(elem[1]), int(elem[2]), int(elem[3])
-                if ctype == "quad":
-                    triangles.extend([(a, b, c), (a, c, d)])
-                else:
-                    ab, bc, cd, da = map(int, elem[4:8])
-                    triangles.extend([(a, ab, da), (b, bc, ab), (c, cd, bc), (d, da, cd)])
-                    if ctype == "quad9":
-                        mid = int(elem[8])
-                        triangles.extend(
-                            [(ab, bc, mid), (bc, cd, mid), (cd, da, mid), (da, ab, mid)]
-                        )
-                    else:
-                        triangles.extend([(ab, bc, cd), (ab, cd, da)])
+                quad = tuple(map(int, elem))
+                triangles.extend(_triangulate_face(quad) if ctype == "quad" else _split_quad(quad))
         elif ctype == "polygon":
             for elem in data:
                 face = tuple(int(v) for v in elem)

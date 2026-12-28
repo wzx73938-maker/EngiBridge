@@ -102,26 +102,26 @@ wheels = [
 
 [[package]]
 name = "cadquery-ocp"
-version = "8.0.1.1.0"
+version = "8.0.1.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cadquery-ocp-proxy" },
     { name = "vtk" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/08/98/ab3a28bae51392e0a4d9b5155ea3a2e876d289edabc71f215d9ebcd82bc0/cadquery_ocp-8.0.1.1.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:e2ba6c29cc4a67736f5fe5386cc3b82891ad84a668386a22409ff8990689617b", size = 63342602, upload-time = "2026-10-05T13:35:16.806Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/f3/c3ce360118e62319ee1312bc69caaf327318d4a32238e711ab5f7711e16e/cadquery_ocp-8.0.1.1.0-cp312-cp312-macosx_11_0_x86_64.whl", hash = "sha256:24d2beabb3ad0fa9366a3532a08beecf210280c5f39fe1ef80a9e0f4f3e5b800", size = 68187091, upload-time = "2026-10-05T13:35:20.338Z" },
-    { url = "https://files.pythonhosted.org/packages/4b/e8/929f2975cdd0445bdf014d385f8c6183bd6a05e99353ac00c736aeb818d2/cadquery_ocp-8.0.1.1.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:06c4ab16f1a525632c49b3a1a67c16a304218ab5db9a16f5b7d990affc0336d3", size = 61804918, upload-time = "2026-10-05T13:35:24.076Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/0b/a86026c205b44fbdadc8e4312e0bc276973d71c43ddce9aa924c3bf2ff5a/cadquery_ocp-8.0.1.1.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:2490e0faa6c3ec029defc8b37c9cbc4662f77b6ba02f230ce760c5b2d3f74cb7", size = 67184172, upload-time = "2026-10-05T13:35:27.833Z" },
-    { url = "https://files.pythonhosted.org/packages/0a/8e/e009ab00f5303584b8836d85c62e354ce68a987521460f024bc8646ea55d/cadquery_ocp-8.0.1.1.0-cp312-cp312-win_amd64.whl", hash = "sha256:0826714b3799d2b43fc0d2c6853a6921dfbc3b2a090ab8c98e9c8f08530c315d", size = 47923262, upload-time = "2026-10-05T13:35:30.946Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/69/72aba2dbceb08521b4ba65d81f03412b3eba90b002cd641f70d78d4534b9/cadquery_ocp-8.0.1.2.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:feb39925d10049773e9df114ec20e3284910c73ae6b1862442e2036ae6f0075a", size = 67562583, upload-time = "2026-12-26T16:24:09.404Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/ef/2e4b1026c058b2413925be63bcc6055912e972d8cd9101ef0a0fcfc10d20/cadquery_ocp-8.0.1.2.0-cp312-cp312-macosx_11_0_x86_64.whl", hash = "sha256:38af64b8729019198f121c29430e891c66115eca1243224c279afcb82d3fd99e", size = 74048722, upload-time = "2026-12-26T16:24:15.343Z" },
+    { url = "https://files.pythonhosted.org/packages/27/aa/3badfbbe10d51f7bd691822bbc4971ab4177638d6443ff6c5f26f90785ec/cadquery_ocp-8.0.1.2.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:9b8459825c609116f39ddce8c4d9639cbc8c59b7ce1519124ff1eb9cbf063a25", size = 72852712, upload-time = "2026-12-26T16:24:21.78Z" },
+    { url = "https://files.pythonhosted.org/packages/16/28/a7e4e2a768174c7310bf462e9aeca2c8f216ce5518b224ec1188e9eb5f3c/cadquery_ocp-8.0.1.2.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:870f9c4c91f07124058ef6d3ea8ac60b3b17680ba3747ffdcb91420b5ef9db36", size = 78776595, upload-time = "2026-12-26T16:24:27.801Z" },
+    { url = "https://files.pythonhosted.org/packages/43/c0/e92eee7c9da01344fd29bb1b2822a2cc7db557d344c134a36321e76d6618/cadquery_ocp-8.0.1.2.0-cp312-cp312-win_amd64.whl", hash = "sha256:aa76acedf5699e426651d189e011c5b6a9bb0071efb7cf5be128f76ae489aabb", size = 49655277, upload-time = "2026-12-26T16:24:32.26Z" },
 ]
 
 [[package]]
 name = "cadquery-ocp-proxy"
-version = "8.0.1.1.0"
+version = "8.0.1.2.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/5e/29c3d8c4b290dee82387468a33ac06c663518a167963cdb9ff48e6bbd8f9/cadquery_ocp_proxy-8.0.1.1.0-py3-none-any.whl", hash = "sha256:98c71bb60cfb651afe179b134ab88580fd75384fce0cc6d633f727002cd18abd", size = 3250, upload-time = "2026-10-05T16:23:45.717Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/1f/768382eec43bdf998f9759bec6250a5eacfb34bca65ea6d657b2ae77f0d0/cadquery_ocp_proxy-8.0.1.2.0-py3-none-any.whl", hash = "sha256:8b72d2a3c70d4da65e076dab6b526cce754a6f8a63c1c6881954ae034299be8c", size = 3259, upload-time = "2026-12-26T16:48:50.582Z" },
 ]
 
 [[package]]
@@ -234,7 +234,7 @@ wheels = [
 
 [[package]]
 name = "engibridge"
-version = "2.1.4"
+version = "2.1.5"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

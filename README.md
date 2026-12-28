@@ -1,12 +1,23 @@
 # EngiBridge
 
-**Windows 本地文件转换工作台**　·　v2.1.4　·　53 种公开格式　·　[AGPL-3.0-only](LICENSE)
+**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.5　·　[AGPL-3.0-only](LICENSE)
 
-把线稿转成单线路径，把带孔零件图转成补偿过切缝的 DXF，或者把 STEP、仿真网格、表格和文档放在同一批队列里分别导出。文件在本机处理。安装绘图依赖后，图片描图和切缝补偿无需外部 CAD 软件。
+同一个 STEP 零件，设计人员需要可编辑的实体，打印人员需要封闭的 STL，仿真人员需要填满内部的四面体网格。EngiBridge 可以从同一份源文件分别导出这三类结果，在转换前显示所用路径和可能损失的信息。文件在本机处理。
 
-[安装与运行](#安装与运行) · [图片转 DXF 和 SVG](#图片转-dxf-和-svg) · [转换能力](#转换能力) · [常见问题](#常见问题) · [本地 API](#本地-api)
+[安装与运行](#安装与运行) · [第一次转换](#第一次转换) · [法兰实测](#同一份-step-的三种用途) · [仿真数据回读](#仿真数据回读) · [格式清单](#转换能力) · [激光切割与刻绘](#图片转-dxf-和-svg) · [本地 API](#本地-api)
 
-![工作台同时配置定位板的切缝补偿和刻绘图的中心线](docs/screens/v214-laser.png)
+![同一个六孔法兰导出的高精度 STL、标准 STL 和四面体 VTU 剖视](docs/screens/v215-engineering.png)
+
+*上图由 [六孔法兰 STEP](docs/samples/flange.step) 的实际转换结果绘制。右图隐藏了一部分四面体，便于观察内部单元。*
+
+| 下游要做什么 | 建议路径 | 哪些信息需要特别留意 |
+| --- | --- | --- |
+| 换一套 CAD 继续设计 | STEP ↔ BREP，或按接收方要求交换 IGES | 保留解析曲面有利于修改孔和圆角。装配关系、特征树、颜色可能丢失。 |
+| 切片打印或三维展示 | STEP → STL，OBJ ↔ GLB，3MF → STL | 曲面会变成三角面。STL 不记录单位，带材质的模型要保留贴图。 |
+| 从几何建网或转交网格 | STEP → VTU，VTU ↔ Gmsh MSH，VTU → OBJ 提取外表面 | 建网、换格式、提取表面是三种不同操作。只导出外表面会丢掉体单元和物理场。 |
+| 从图纸生成加工路径 | 矢量 PDF → DXF，DXF ↔ SVG，PNG → DXF / SVG | 先核对图纸比例。刻线选中心线，切穿零件选闭合轮廓。 |
+
+**有专业软件时**，工作台会根据本机可用引擎选择路径。例如，可通过 FreeCAD 将 FCStd 导出为 STEP 再生成 STL。**没有专业软件时**，内置 Gmsh / OpenCASCADE 可直接处理 STEP、IGES、BREP，也能尝试提取 FCStd 中已保存的实体。后者不会重新计算参数化模型，若文件未保存有效实体，请从原软件导出 STEP。SOLIDWORKS、CATIA 原生文件和 DWG 的依赖见[格式清单](#转换能力)。
 
 ## 第一次转换
 
@@ -17,6 +28,91 @@
 3. 在文件下方调整参数。点开转换路径旁的提示，了解是否需要近似拟合、光栅化或丢失部分信息。
 4. 点击「全部同时转换」。完成后打开输出目录。多页 PDF、多个数据表或带配套资源的模型可能产生多个文件，请保留整个输出目录。
 5. 在「转换记录」查找结果或重新转换。常用任务可在「快捷操作」保存为预设。启用拖入自动转换前，请确认预设目标与参数适用于这批文件。
+
+## 安装与运行
+
+**已有 Windows 目录版**时，解压整个文件夹后运行 `EngiBridge.exe`，保留同级的 `_internal`。
+
+**从源码启动**时，首次下载依赖需联网或使用本地缓存。准备 Windows、Python 3.12、uv、Node.js 22.12+、npm 和 WebView2 运行时。在 PowerShell 中执行以下命令。
+
+```powershell
+git clone https://github.com/wzx73938-maker/EngiBridge.git
+Set-Location EngiBridge
+uv sync --locked --extra data --extra mesh --extra cae --extra cad --extra drawing --extra win --dev
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+uv run --no-sync python -m engibridge
+```
+
+额外需要 Parquet 或 OCP 时，在上面的 `uv sync` 命令中追加 `--extra parquet` 或 `--extra cad-ocp`，保留原来的参数。绘图组包含 Shapely，旧环境升级后请重新执行依赖同步与前端构建。
+
+构建 Windows 目录版可运行 `uv run --no-sync python scripts/build_win.py`。脚本会生成前端资源，构建并测试应用，再将通过验证的程序置于 `dist/EngiBridge/`。双击其中的 `EngiBridge.exe` 启动。移动程序时保留整个目录，包括 `_internal`。
+
+## 同一份 STEP 的三种用途
+
+下载 [flange.step](docs/samples/flange.step) 的原始文件，拖入工作台。这个法兰外径 80 mm，底板厚 8 mm，凸台外径 40 mm、高 12 mm，中心通孔直径 24 mm。另有 6 个直径 7 mm 的通孔，均布在直径 62 mm 的分度圆上。
+
+1. **继续设计**。目标选 BREP，再将结果导回 STEP。重新打开后应有 1 个实体。检查总高 20 mm、中心孔和六个安装孔。需要交换实体时，可直接保留这条路径，避免先转 STL 丢掉曲面定义。
+2. **打印或看外形**。目标选 STL，在「CAD 离散精度」中切换轻量、标准、高精度。先用标准检查方向和尺寸，圆孔较多时再比较高精度。三档都从原始 STEP 生成。把已有的粗糙 STL 再保存一次，无法补回原始曲率。
+3. **准备仿真**。从 STEP 直接选 VTU，打开结果检查内部是否有四面体。再按求解器要求检查单元质量、局部网格密度，设置材料、边界条件与载荷。已有仿真网格时，直接从网格转换能保留更多原始信息。
+
+### 这次实测得到什么
+
+在 Windows 目录版 v2.1.5 中禁用外部应用，分别转换并重新读取输出。按圆柱体积相加、扣除通孔，参考体积为 **44,396.9874 mm³**。
+
+| 从原 STEP 导出 | 回读结果 | 体积（mm³） | 体积相对偏差 |
+| --- | ---: | ---: | ---: |
+| BREP → STEP | 1 个实体 | 44,396.9874 | < 0.000001% |
+| STL · 轻量 | 6,538 个三角面 | 44,119.8396 | 0.6242% |
+| STL · 标准 | 22,666 个三角面 | 44,303.9904 | 0.2095% |
+| STL · 高精度 | 209,782 个三角面 | 44,386.6324 | 0.0233% |
+| VTU · 默认 | 33,685 个四面体 | 44,231.0936 | 0.3737% |
+
+另用可选的 OCP 8.0.1.2.0 读取原始 STEP、中间 BREP 和导回的 STEP。三份模型都通过实体有效性检查，均识别出 9 个圆柱面。6 个安装孔半径均为 3.5 mm，孔中心位于半径 31 mm 的圆周上，间隔 60°。
+
+三份 STL 均封闭，包围盒均为 80 × 80 × 20 mm。VTU 包含 9,150 个节点，四面体有向体积全部为正。实体由 OpenCASCADE 计算体积，STL 由封闭三角面计算，VTU 则累加四面体体积。相对偏差取体积差的绝对值除以参考体积。
+
+**体积接近仍可能存在局部尺寸偏差。** 这些数字只对应这份样件和当次运行。网格数量随引擎和参数变化，交付前请用接收软件复核孔径、孔距、薄壁和单位。仿真还需验证网格收敛性。
+
+## 仿真数据回读
+
+换格式后，节点编号可能变化。对照坐标核查场值，才能发现温度或位移错配。下面两份小样件可分别检查几何与数据。
+
+| 下载原始样件 | 在工作台依次转换 | 预期结果 |
+| --- | --- | --- |
+| [曲面六面体](docs/samples/curved-hex.vtu) | VTU → OBJ | 27 节点单元有 1 个内部节点。外表面保留 26 个节点，形成 48 个三角面。最高点 Z = 2.375，若只取角点则为 2。 |
+| [双分区温度与应力](docs/samples/zones.vtu) | VTU → Gmsh MSH → VTU | 5 个节点的 Temperature 依次为 298 至 302。两个四面体的 Stress 分别为 17.5、21.25，物理标签为 71、82，几何标签为 5、6。 |
+
+- **高阶单元转表面**时，20 节点和 27 节点六面体会使用边中点，27 节点单元还使用面心。相邻单元共享的内部面会被剔除。得到的三角面仍近似原曲面。
+- **写入 Gmsh MSH** 时，通常使用 4.1，按实体重排节点时同步调整连接关系和节点场。若同一单元块有多种标签，或实体分类无法一致写出，会改用 2.2 逐单元记录标签。上面的双分区样件就会使用 2.2。节点实体分类或集合可能丢失，接收端若限定版本请先确认。
+- **验证范围**见[工程格式互转测试](tests/unit/test_engineering_accuracy.py)和[几何与场数据测试](tests/unit/test_engineering_transfer.py)。前者用长方体覆盖 8 种表面格式之间的 56 个方向，用单四面体覆盖 13 种网格格式之间的 156 个方向。测试回读格式和几何，复杂装配、混合单元及求解器专有数据需要另行验证。
+
+## 转换能力
+
+当前注册 53 个公开格式条目和 142 个转换器，数量包含同扩展名的不同格式及内部转换步骤。可用方向取决于输入文件内容和已安装的引擎。常用开放格式可在本地处理，部分专有格式仍需对应软件及许可。复杂版式、字体、装配约束、物理场和单位并非在所有格式间都能完整保留。
+
+| 类别 | 按上述步骤安装的本地引擎 | 可选 Python 扩展（`uv sync --extra ...`） | 本机软件/CLI 桥接（已装自动启用） |
+| --- | --- | --- | --- |
+| **3D CAD B-Rep** | 通过 Gmsh 的 OpenCASCADE 内核处理 `.step/.stp` ↔ `.iges/.igs` ↔ `.brep`（内部按毫米处理）。可从 `.fcstd` 提取内嵌实体。表面离散可选三档精度，另支持生成四面体体网格 | `cadquery-ocp`（`--extra cad-ocp`） | `.sldprt/.sldasm/.slddrw`（SOLIDWORKS COM 直出 STL/STEP/IGES/X_T/DXF/PDF）、`.catpart/.catproduct`（CATIA V5 COM）、`.fcstd`（FreeCAD 参数化增强） |
+| **3D 表面网格** | `.stl`（Binary/ASCII 切换 + 顶点焊接）、`.obj`、`.ply`、`.off`、`.3mf`、`.glb`、`.gltf`、`.amf`（ISO/ASTM 52915） | — | — |
+| **CAE 仿真网格** | `.msh`（Gmsh 4.1 或 2.2，详见[标签与物理场](#仿真数据回读) / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（2D/3D `Elements_t` + `FlowSolution` 物理场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
+| **2D 工程图纸** | PNG / JPG / 单页 TIFF → DXF / SVG 轮廓、中心线与切缝补偿、`.dxf` ↔ `.svg`、`.dxf/.svg → .pdf/.png`、矢量 `.pdf → .dxf/.svg`（按纸面毫米提取路径） | — | `.dwg ↔ .dxf`（ODA File Converter） |
+| **文档与图片** | PDF ↔ DOCX，TXT ↔ DOCX，TXT ↔ PDF，PNG / JPG / TIFF 互转及与 PDF 互转 | — | 安装 Word 后优先使用原生 DOCX 导出 PDF |
+| **科学计算 / MATLAB** | `.mat`（v4~v7.2 含嵌套 struct/稀疏矩阵/复数 与 v7.3 HDF5）、`.csv`（GB18030/UTF-8 读取、UTF-8 BOM 输出、多表自动分目录）、`.tsv`、`.txt`/`.dat`（数值工程表）、`.xlsx`（支持多 Sheet）、`.json`、`.h5/.hdf5`、`.npy`、`.npz` | `.parquet`（`--extra parquet`） | — |
+
+### 文档、图纸与工程文件怎么选
+
+| 需要完成的工作 | 操作建议 | 转换后检查 |
+| --- | --- | --- |
+| PDF 转 Word | 选 DOCX。「智能编辑」尽量恢复可编辑文本，复杂页保留为图片。「原样保版」按页面嵌入高清图片。 | 扫描件没有 OCR。核对公式、单位、特殊字符和分页。 |
+| PDF 转图片 | 选 PNG、JPG 或 TIFF。默认 300 DPI，可选 150 或 600 DPI。 | 每页一张，核对文件数量。细字和线条优先选 PNG。 |
+| Word 转 PDF | 输入 DOCX。可用时优先调用 Word，否则使用内置排版。 | 内置排版可能改变字体、页眉、浮动对象和分页。 |
+| PDF 中的图纸转 CAD | 矢量 PDF 直接选 DXF 或 SVG。扫描图先转 PNG，再描图并输入已知宽度。 | 纸面毫米与模型尺寸可能不同，按图上已知尺寸复核比例。 |
+| 实体模型做打印或展示 | STEP、IGES 或 BREP 转 STL、OBJ 等。曲面较多时提高 CAD 离散精度。 | 检查包围盒、单位、法向和网格封闭性。STL 无法恢复原始参数化特征树。 |
+| 仿真网格换格式 | 优先选择能承载所需单元和场数据的目标。保留 XDMF 引用的配套文件。 | 核对节点、单元、物理分组、场名称和数值。 |
+| MATLAB 与表格交换 | 多维数组、稀疏矩阵或复数优先使用 MAT / MAT 7.3。普通表格可选 CSV 或 XLSX。 | 检查工作表、列名、前导零和长编号。CSV 的显示还受打开软件的自动类型识别影响。 |
+
+更多细节见 [文档转换说明](docs/DOCUMENT_CONVERSION.md) 和 [早期工程样例（v2.1.1）](docs/ENGINEERING_v2.1.1.md)。
 
 ## 图片转 DXF 和 SVG
 
@@ -29,6 +125,8 @@
 | **像素原边** | 像素图案、极窄缺口、检查拟合前的边界 | 按阈值分割后的像素边界描图。逐像素对照时把切缝设为 0。 |
 
 **同一张圆环图有两种用途。** 要沿圆环中间刻一道线，用中心线。要切出一片垫圈，选平滑圆弧，保留内外两个圆。中心线会作用于整张图片。若同一张图里既有刻线又有切穿外框，建议分图转换，分别配置加工工序。
+
+![工作台配置切缝补偿和中心线的示例](docs/screens/v214-laser.png)
 
 ### 试一下单线刻绘
 
@@ -58,52 +156,6 @@
 - **前景与阈值**决定哪些像素被保留。白底黑线选深色，黑底白线选浅色。深色模式下，灰线断开可适当提高阈值，相邻线粘连可降低阈值。浅色模式方向相反。推荐用无损原图。
 - **输出几何**采用毫米。DXF 使用 CUT 图层、CIRCLE 和 LWPOLYLINE，弧段以 bulge 保存。SVG 使用圆、折线、多边形或带 A 命令的路径，支持本工具生成的简单开放和闭合圆弧回读。导入软件若把描边扩展成面，可能重新出现双边，请关闭描边转轮廓。
 - **图像限制**为 2500 万像素、单边 10 万像素。过密图案或过粗笔画可能触发计算量保护。优先裁掉空白、清除背景噪点或分区处理。
-
-## 安装与运行
-
-**已有 Windows 目录版**时，解压整个文件夹后运行 `EngiBridge.exe`，保留同级的 `_internal`。
-
-**从源码启动**时，首次下载依赖需联网或使用本地缓存。准备 Windows、Python 3.12、uv、Node.js 22.12+、npm 和 WebView2 运行时。在 PowerShell 中执行以下命令。
-
-```powershell
-git clone https://github.com/wzx73938-maker/EngiBridge.git
-Set-Location EngiBridge
-uv sync --locked --extra data --extra mesh --extra cae --extra cad --extra drawing --extra win --dev
-npm.cmd --prefix frontend ci
-npm.cmd --prefix frontend run build
-uv run --no-sync python -m engibridge
-```
-
-额外需要 Parquet 或 OCP 时，在上面的 `uv sync` 命令中追加 `--extra parquet` 或 `--extra cad-ocp`，保留原来的参数。绘图组包含 Shapely，旧环境升级后请重新执行依赖同步与前端构建。
-
-构建 Windows 目录版可运行 `uv run --no-sync python scripts/build_win.py`。脚本会生成前端资源，构建并测试应用，再将通过验证的程序置于 `dist/EngiBridge/`。双击其中的 `EngiBridge.exe` 启动。移动程序时保留整个目录，包括 `_internal`。
-
-## 转换能力
-
-当前注册 53 个公开格式条目和 142 个转换器，数量包含同扩展名的不同格式及内部转换步骤。可用方向取决于输入文件内容和已安装的引擎。常用开放格式可在本地处理，部分专有格式仍需对应软件及许可。复杂版式、字体、装配约束、物理场和单位并非在所有格式间都能完整保留。
-
-| 类别 | 按上述步骤安装的本地引擎 | 可选 Python 扩展（`uv sync --extra ...`） | 本机软件/CLI 桥接（已装自动启用） |
-| --- | --- | --- | --- |
-| **3D CAD B-Rep** | 通过 Gmsh 的 OpenCASCADE 内核处理 `.step/.stp` ↔ `.iges/.igs` ↔ `.brep`（内部按毫米处理）。可从 `.fcstd` 提取内嵌实体。提供三档精度，支持表面网格与四面体体网格 | `cadquery-ocp`（`--extra cad-ocp`） | `.sldprt/.sldasm/.slddrw`（SOLIDWORKS COM 直出 STL/STEP/IGES/X_T/DXF/PDF）、`.catpart/.catproduct`（CATIA V5 COM）、`.fcstd`（FreeCAD 参数化增强） |
-| **3D 表面网格** | `.stl`（Binary/ASCII 切换 + 顶点焊接）、`.obj`、`.ply`、`.off`、`.3mf`、`.glb`、`.gltf`、`.amf`（ISO/ASTM 52915） | — | — |
-| **CAE 仿真网格** | `.msh`（Gmsh 4.1 混合单元 + 物理场 / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（2D/3D `Elements_t` + `FlowSolution` 物理场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
-| **2D 工程图纸** | PNG / JPG / 单页 TIFF → DXF / SVG 轮廓、中心线与切缝补偿、`.dxf` ↔ `.svg`、`.dxf/.svg → .pdf/.png`、矢量 `.pdf → .dxf/.svg`（按纸面毫米提取路径） | — | `.dwg ↔ .dxf`（ODA File Converter） |
-| **文档与图片** | PDF ↔ DOCX，TXT ↔ DOCX，TXT ↔ PDF，PNG / JPG / TIFF 互转及与 PDF 互转 | — | 安装 Word 后优先使用原生 DOCX 导出 PDF |
-| **科学计算 / MATLAB** | `.mat`（v4~v7.2 含嵌套 struct/稀疏矩阵/复数 与 v7.3 HDF5）、`.csv`（GB18030/UTF-8 读取、UTF-8 BOM 输出、多表自动分目录）、`.tsv`、`.txt`/`.dat`（数值工程表）、`.xlsx`（支持多 Sheet）、`.json`、`.h5/.hdf5`、`.npy`、`.npz` | `.parquet`（`--extra parquet`） | — |
-
-### 文档、图纸与工程文件怎么选
-
-| 需要完成的工作 | 操作建议 | 转换后检查 |
-| --- | --- | --- |
-| PDF 转 Word | 选 DOCX。「智能编辑」尽量恢复可编辑文本，复杂页保留为图片。「原样保版」按页面嵌入高清图片。 | 扫描件没有 OCR。核对公式、单位、特殊字符和分页。 |
-| PDF 转图片 | 选 PNG、JPG 或 TIFF。默认 300 DPI，可选 150 或 600 DPI。 | 每页一张，核对文件数量。细字和线条优先选 PNG。 |
-| Word 转 PDF | 输入 DOCX。可用时优先调用 Word，否则使用内置排版。 | 内置排版可能改变字体、页眉、浮动对象和分页。 |
-| PDF 中的图纸转 CAD | 矢量 PDF 直接选 DXF 或 SVG。扫描图先转 PNG，再描图并输入已知宽度。 | 纸面毫米与模型尺寸可能不同，按图上已知尺寸复核比例。 |
-| 实体模型做打印或展示 | STEP、IGES 或 BREP 转 STL、OBJ 等。曲面较多时提高 CAD 离散精度。 | 检查包围盒、单位、法向和网格封闭性。STL 无法恢复原始参数化特征树。 |
-| 仿真网格换格式 | 优先选择能承载所需单元和场数据的目标。保留 XDMF 引用的配套文件。 | 核对节点、单元、物理分组、场名称和数值。 |
-| MATLAB 与表格交换 | 多维数组、稀疏矩阵或复数优先使用 MAT / MAT 7.3。普通表格可选 CSV 或 XLSX。 | 检查工作表、列名、前导零和长编号。CSV 的显示还受打开软件的自动类型识别影响。 |
-
-更多细节见 [文档转换说明](docs/DOCUMENT_CONVERSION.md) 和 [工程精度样例](docs/ENGINEERING_v2.1.1.md)。
 
 ## 常见问题
 
@@ -135,7 +187,19 @@ uv run --no-sync python -m engibridge --browser --port 8765
 | `GET /api/jobs/{id}` | 检查 `state`、`route`、`outputs`、`error`。多文件结果读取整个 `outputs` |
 | `POST /api/batches`、`GET /api/batches/{batch_id}` | 批量提交与查询。请求体中的 `items` 是任务数组 |
 
-以下为两种 `POST /api/jobs` 请求示例，路径需改为本机绝对路径。请求头使用 `X-EngiBridge-Token` 和 `Content-Type: application/json`。
+以下为三种 `POST /api/jobs` 请求示例，路径需改为本机绝对路径。请求头使用 `X-EngiBridge-Token` 和 `Content-Type: application/json`。
+
+从 STEP 生成高精度二进制 STL。表面离散参数 `cad_quality` 可选 `draft`、`standard`（默认）、`high`。若接收端要求 ASCII STL，将 `stl_ascii` 改成 `true`。
+
+```json
+{
+  "source_path": "E:\\CAD\\flange.step",
+  "target_format": "stl",
+  "options": { "cad_quality": "high", "stl_ascii": false }
+}
+```
+
+从图片提取单线或补偿过切缝的闭合轮廓。
 
 ```json
 {
@@ -161,7 +225,15 @@ uv run --no-sync python -m engibridge --browser --port 8765
 
 `trace_mode` 可用 `smooth`、`pixel`、`centerline`。阈值为 1 到 254 的整数。浅色前景设 `trace_invert` 为 `true`。省略宽度按 DPI 换算。中心线与非零切缝同时提交会报错。PDF 转 Word 用 `docx_mode` 的 `smart` 或 `layout`，出图用 `dpi`。
 
-完整接口见 [OpenAPI](docs/openapi.json)。图纸实现可从 [图片入口](src/engibridge/converters/drawing/trace.py)、[中心线](src/engibridge/converters/drawing/centerline.py)、[轮廓拟合](src/engibridge/converters/drawing/trace_geometry.py)、[切缝补偿](src/engibridge/converters/drawing/kerf.py) 和 [DXF / SVG 读写](src/engibridge/converters/drawing/dxf_svg_conv.py) 开始阅读。
+完整接口见 [OpenAPI](docs/openapi.json)。
+
+**工程转换的后台入口**
+
+1. [文件检测](src/engibridge/core/detect.py)识别输入，[路径计算](src/engibridge/core/graph.py)结合本机引擎、代价和转换步数选择可用路径。
+2. [执行器](src/engibridge/core/executor.py)按顺序运行转换器。可从 [CAD 实体交换](src/engibridge/converters/cad/gmsh_occ_conv.py)、[表面与体网格转换](src/engibridge/converters/cae/bridges.py)和 [Gmsh 读写](src/engibridge/converters/cae/gmsh_conv.py)追踪几何和场数据。
+3. [任务管理](src/engibridge/core/jobs.py)记录状态并返回结果。添加转换方向时，可先用上方三个样件做回读测试。
+
+图纸实现可从 [图片入口](src/engibridge/converters/drawing/trace.py)、[中心线](src/engibridge/converters/drawing/centerline.py)、[轮廓拟合](src/engibridge/converters/drawing/trace_geometry.py)、[切缝补偿](src/engibridge/converters/drawing/kerf.py) 和 [DXF / SVG 读写](src/engibridge/converters/drawing/dxf_svg_conv.py) 开始阅读。
 
 ## 开发验证
 
@@ -176,7 +248,6 @@ uv run --no-sync python scripts/gate.py
 $env:ENGIBRIDGE_DISABLE_EXTERNAL_APPS = "0"
 uv run --no-sync python scripts/gate.py
 ```
-
 
 在 254 DPI 合成图上对比 PNG → DXF 和 PNG → SVG → DXF。9 种形状共 18 次回读，轮廓数量符合预期，未检出完全重合的边或零长度边。带凹口的尖角图形从 v2.1.3 的 38 个节点降到 8 个。沿参考图形和结果双向采样，DXF 的最大采样偏差由 1.0003 降至 0.0249 像素。这组结果只反映合成图和特定阈值下的文件回读。测量方法见 [v2.1.3 基线记录](docs/TRACE_v2.1.3.md)，该历史版本尚无中心线和切缝补偿。
 

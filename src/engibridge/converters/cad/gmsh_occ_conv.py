@@ -48,6 +48,39 @@ _STEP_SI_UNIT_RE = re.compile(
 )
 
 
+def _normalize_step_export(path: Path) -> None:
+    """Fix the blank AP214 header emitted by some Gmsh/OCC builds, never user input."""
+    with path.open("rb") as src:
+        prefix = src.read(8192)
+        header, marker, data = prefix.partition(b"ENDSEC;")
+        if b"FILE_SCHEMA((''));" not in header:
+            return
+        if not marker or not re.search(
+            rb"APPLICATION_PROTOCOL_DEFINITION\(\s*'international standard',"
+            rb"\s*'automotive_design',",
+            data,
+        ):
+            raise EngiBridgeError(
+                ErrorCode.CONVERSION_FAILED, "STEP 文件头缺失，无法确认应用协议。"
+            )
+        name = header.index(b"FILE_NAME(")
+        description = header.index(b"FILE_DESCRIPTION(")
+        schema = header.index(b"FILE_SCHEMA(")
+        if name < description < schema:
+            header = (
+                header[:name]
+                + header[description:schema]
+                + header[name:description]
+                + header[schema:]
+            )
+        header = header.replace(b"FILE_SCHEMA((''));", b"FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));")
+        fixed = path.with_suffix(".normalized")
+        with fixed.open("wb") as dst:
+            dst.write(header + marker + data)
+            shutil.copyfileobj(src, dst)
+    fixed.replace(path)
+
+
 def detect_step_length_unit(src_path: Path) -> str | None:
     """Best-effort inspection of a STEP file's declared ISO-10303-21 length unit."""
     try:
@@ -306,6 +339,8 @@ class _GmshBrepExchangeBase(BaseConverter):
                         ErrorCode.CONVERSION_FAILED,
                         f"OpenCASCADE 未能生成有效的 {self.target.upper()} 文件。",
                     )
+                if self.target == "step":
+                    _normalize_step_export(tmp_out)
                 shutil.move(str(tmp_out), str(out_path))
         except EngiBridgeError:
             raise

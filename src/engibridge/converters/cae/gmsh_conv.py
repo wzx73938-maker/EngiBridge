@@ -13,6 +13,7 @@ from engibridge.converters.cae.common import (
     write_meshio_artifact,
 )
 from engibridge.converters.registry import register
+from engibridge.core.errors import EngiBridgeError, ErrorCode
 
 _GMSH_CELL_DIM: dict[str, int] = {
     "vertex": 0,
@@ -70,10 +71,31 @@ def _prepare_gmsh_mesh(mesh: Any) -> Any:
     """Synthesize valid Gmsh 4.1 entity tags for mixed-element meshes while keeping all fields."""
     copy_mesh = clone_mesh_shallow(mesh)
     cells = getattr(copy_mesh, "cells", ())
-    if len(cells) <= 1 or _has_valid_gmsh_entities(copy_mesh):
+    np = import_numpy()
+    for name in ("gmsh:physical", "gmsh:geometrical"):
+        for i, values in enumerate(copy_mesh.cell_data.get(name, ())):
+            tags = np.asarray(values).reshape(-1)
+            if (
+                len(tags) != len(cells[i].data)
+                or tags.dtype.kind not in "iuf"
+                or not np.isfinite(tags).all()
+                or np.any(tags < 0)
+                or np.any(tags > np.iinfo(np.int32).max)
+                or np.any(tags != np.floor(tags))
+            ):
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED, f"{name} 标签须为非负的 32 位整数。"
+                )
+            copy_mesh.cell_data[name][i] = tags.astype(np.int32, copy=False)
+    if "gmsh:geometrical" in copy_mesh.cell_data and "gmsh:physical" not in copy_mesh.cell_data:
+        copy_mesh.cell_data["gmsh:physical"] = [
+            np.zeros(len(b.data), dtype=np.int32) for b in cells
+        ]
+    if _has_valid_gmsh_entities(copy_mesh):
+        return copy_mesh
+    if len(cells) == 1 and not copy_mesh.cell_data.keys() & {"gmsh:physical", "gmsh:geometrical"}:
         return copy_mesh
 
-    np = import_numpy()
     n_pts = len(copy_mesh.points)
     dim_tags = np.full((n_pts, 2), -1, dtype=np.int32)
     dim_counters: dict[int, int] = {}
@@ -122,10 +144,38 @@ def _prepare_gmsh_mesh(mesh: Any) -> Any:
     dim_tags[unassigned, 1] = 1
 
     copy_mesh.point_data["gmsh:dim_tags"] = dim_tags
-    copy_mesh.cell_data["gmsh:geometrical"] = geom_list
+    copy_mesh.cell_data.setdefault("gmsh:geometrical", geom_list)
     if "gmsh:physical" not in copy_mesh.cell_data:
         copy_mesh.cell_data["gmsh:physical"] = phys_list
     return copy_mesh
+
+
+def _align_node_fields(mesh: Any) -> None:
+    """Meshio writes 4.1 nodes by entity, but writes NodeData in array order."""
+    np = import_numpy()
+    tags = mesh.point_data.get("gmsh:dim_tags")
+    if tags is None:
+        return
+    order = np.lexsort((tags[:, 1], tags[:, 0]))
+    if np.array_equal(order, np.arange(len(order))):
+        return
+    inverse = np.empty_like(order)
+    inverse[order] = np.arange(len(order))
+    mesh.points = mesh.points[order]
+    mesh.point_data = {name: field[order] for name, field in mesh.point_data.items()}
+    for block in mesh.cells:
+        block.data = inverse[block.data]
+    mesh.point_sets = {name: inverse[ids] for name, ids in mesh.point_sets.items()}
+
+
+def _needs_element_tags(mesh: Any) -> bool:
+    # In meshio's MSH 4.1 writer one entity carries only the first tag in a block.
+    np = import_numpy()
+    return any(
+        len(tags) and np.any(tags != tags[0])
+        for name in ("gmsh:physical", "gmsh:geometrical")
+        for tags in mesh.cell_data.get(name, ())
+    )
 
 
 @register
@@ -151,22 +201,31 @@ class GmshWriteConverter(BaseConverter):
     id: ClassVar[str] = "cae.gmsh_write"
     source: ClassVar[str] = "@mesh"
     target: ClassVar[str] = "msh_gmsh"
-    fidelity: ClassVar[Fidelity] = Fidelity.LOSSLESS
+    fidelity: ClassVar[Fidelity] = Fidelity.METADATA_LOSS
     requires: ClassVar[tuple[str, ...]] = ("py:meshio",)
-    loss_note: ClassVar[str] = ""
+    loss_note: ClassVar[str] = (
+        "同一单元块含多种标签等情况会写出 MSH 2.2，节点实体分类或集合可能不保留。"
+    )
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
+        fmt = "gmsh"
+        prepared = src
         if src.payload is not None:
             validate_mesh(src.payload)
-        prepared = (
-            Artifact.memory("@mesh", _prepare_gmsh_mesh(src.payload))
-            if src.payload is not None
-            else src
-        )
+            mesh = _prepare_gmsh_mesh(src.payload)
+            if _needs_element_tags(mesh) or (
+                "gmsh:dim_tags" in mesh.point_data and not _has_valid_gmsh_entities(mesh)
+            ):
+                # MSH 2.2 stores physical and geometrical labels per element.
+                fmt = "gmsh22"
+                mesh.point_data.pop("gmsh:dim_tags", None)
+            else:
+                _align_node_fields(mesh)
+            prepared = Artifact.memory("@mesh", mesh)
         return write_meshio_artifact(
             prepared,
             ctx,
-            file_format="gmsh",
+            file_format=fmt,
             suffix=".msh",
             target_format=self.target,
         )
