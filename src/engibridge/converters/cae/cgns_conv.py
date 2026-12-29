@@ -33,34 +33,54 @@ _CGNS_TYPE_TO_MESHIO: dict[int, tuple[str, int]] = {
 }
 
 
+def _mixed_cells(grp: Any, conn: Any, count: int, first: int) -> list[tuple[int, str, Any]]:
+    """Keep adjacent runs in solver order, including legacy files without offsets."""
+    np = import_numpy()
+    offsets = None
+    if "ElementStartOffset" in grp:
+        offsets = np.asarray(grp["ElementStartOffset"][" data"][()]).ravel()
+        if offsets.dtype.kind not in "iu" or offsets.size != count + 1 or offsets[0] != 0:
+            raise ValueError("Invalid CGNS mixed element offsets")
+    result = []
+    pos = run_start = 0
+    for index in range(count):
+        if pos >= conn.size or int(conn[pos]) not in _CGNS_TYPE_TO_MESHIO:
+            raise ValueError("Missing or unsupported CGNS mixed element")
+        code = int(conn[pos])
+        name, width = _CGNS_TYPE_TO_MESHIO[code]
+        pos += width + 1
+        if pos > conn.size or (offsets is not None and offsets[index + 1] != pos):
+            raise ValueError("Invalid CGNS mixed element size")
+        if pos == conn.size or conn[pos] != code:
+            rows = conn[run_start:pos].reshape(-1, width + 1)[:, 1:] - 1
+            result.append((first + index + 1 - len(rows), name, rows))
+            run_start = pos
+    if pos != conn.size:
+        raise ValueError("Unexpected trailing CGNS mixed connectivity")
+    return result
+
+
 def _read_cgns_hdf5(src_path: Any) -> Any:
     np = import_numpy()
     h5py = import_h5py()
     meshio = import_meshio()
 
     with h5py.File(str(src_path), "r") as hf:
-        base_group = hf.get("Base")
-        if base_group is None:
-            # Find first HDF5 group containing a Zone with GridCoordinates
-            for key in hf:
-                cand = hf[key]
-                if isinstance(cand, h5py.Group) and any(
-                    isinstance(cand[z], h5py.Group) and "GridCoordinates" in cand[z] for z in cand
-                ):
-                    base_group = cand
-                    break
-        if base_group is None or not isinstance(base_group, h5py.Group):
-            raise ValueError("CGNS 文件缺少 Base 根组。")
-
-        zone_group = base_group.get("Zone1")
-        if zone_group is None:
-            for key in base_group:
-                cand = base_group[key]
-                if isinstance(cand, h5py.Group) and "GridCoordinates" in cand:
-                    zone_group = cand
-                    break
-        if zone_group is None or not isinstance(zone_group, h5py.Group):
+        zones = [
+            zone
+            for base in hf.values()
+            if isinstance(base, h5py.Group)
+            for zone in base.values()
+            if isinstance(zone, h5py.Group) and "GridCoordinates" in zone
+        ]
+        if not zones:
             raise ValueError("CGNS 文件缺少包含 GridCoordinates 的 Zone 组。")
+        if len(zones) > 1:
+            raise EngiBridgeError(
+                ErrorCode.CONVERSION_FAILED,
+                "CGNS 包含多个网格区域，请先分别导出各区域，以免遗漏网格和物理场。",
+            )
+        zone_group = zones[0]
 
         coords = zone_group["GridCoordinates"]
         x = np.asarray(coords["CoordinateX"][" data"][()], dtype=np.float64)
@@ -79,13 +99,15 @@ def _read_cgns_hdf5(src_path: Any) -> Any:
                 continue
             if "ElementRange" not in grp or "ElementConnectivity" not in grp:
                 continue
-            rng = np.asarray(grp["ElementRange"][" data"][()], dtype=np.int64).ravel()
-            if rng.size < 2:
-                continue
+            indices = grp["ElementRange"][" data"]
+            connectivity = grp["ElementConnectivity"][" data"]
+            if indices.dtype.kind not in "iu" or connectivity.dtype.kind not in "iu":
+                raise ValueError("CGNS element numbers must be integers")
+            rng = np.asarray(indices[()], dtype=np.int64).ravel()
+            if rng.size != 2 or rng[0] < 1 or rng[1] < rng[0]:
+                raise ValueError(f"Invalid CGNS element range in {key}")
             n_elems = int(rng[1] - rng[0] + 1)
-            if n_elems <= 0:
-                continue
-            conn = np.asarray(grp["ElementConnectivity"][" data"][()], dtype=np.int64).ravel() - 1
+            conn = np.asarray(connectivity[()], dtype=np.int64).ravel()
 
             cgns_code: int | None = None
             if " data" in grp:
@@ -93,6 +115,9 @@ def _read_cgns_hdf5(src_path: Any) -> Any:
                 if meta.size >= 1:
                     cgns_code = int(meta[0])
 
+            if cgns_code == 20:  # MIXED
+                sections.extend(_mixed_cells(grp, conn, n_elems, int(rng[0])))
+                continue
             if cgns_code in _CGNS_TYPE_TO_MESHIO:
                 ctype, npe = _CGNS_TYPE_TO_MESHIO[cgns_code]
             elif cgns_code is None:
@@ -103,10 +128,15 @@ def _read_cgns_hdf5(src_path: Any) -> Any:
                 raise ValueError(f"Unsupported CGNS element code {cgns_code}")
             if not ctype or conn.size != n_elems * npe:
                 raise ValueError(f"Invalid connectivity in section {key}")
-            sections.append((int(rng[0]), ctype, conn.reshape((n_elems, npe))))
+            sections.append((int(rng[0]), ctype, conn.reshape((n_elems, npe)) - 1))
 
         # HDF5 lexicographic group order diverges from solver order after section 9.
         sections.sort(key=lambda item: item[0])
+        expected = 1
+        for start, _, rows in sections:
+            if expected != start:
+                raise ValueError("CGNS element ranges overlap or contain gaps")
+            expected += len(rows)
         cells = [(name, values) for _, name, values in sections]
         if not cells:
             raise ValueError("CGNS 文件未包含有效网格单元（ElementConnectivity）。")
@@ -124,17 +154,27 @@ def _read_cgns_hdf5(src_path: Any) -> Any:
             if "ElementRange" in grp or key == "GridCoordinates":
                 continue
             # Detect CGNS FlowSolution_t group via GridLocation or numeric field children
+            label = grp.attrs.get("label", b"")
+            if isinstance(label, bytes):
+                label = label.decode("ascii").strip("\x00 ")
+            if label and label != "FlowSolution_t":
+                continue
+            is_solution = (
+                label == "FlowSolution_t" or key.startswith("FlowSolution") or "GridLocation" in grp
+            )
+            if is_solution and ("PointList" in grp or "PointRange" in grp):
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    "CGNS 含局部或重排的物理场，请先导出按完整网格编号排列的场。",
+                )
             loc_str = "Vertex"
             if "GridLocation" in grp and " data" in grp["GridLocation"]:
-                raw_loc = grp["GridLocation"][" data"][()]
-                if isinstance(raw_loc, (bytes, bytearray)):
-                    loc_str = raw_loc.decode("ascii", errors="ignore").strip("\x00 ")
-                else:
-                    loc_arr = np.asarray(raw_loc).ravel()
-                    if loc_arr.dtype.kind in ("i", "u"):
-                        loc_str = bytes(loc_arr.astype(np.uint8)).decode("ascii", errors="ignore")
-                    else:
-                        loc_str = str(raw_loc)
+                raw_loc = np.asarray(grp["GridLocation"][" data"][()])
+                if raw_loc.dtype.kind == "O":
+                    raw_loc = raw_loc.astype("S")
+                if raw_loc.dtype.kind in "iu":
+                    raw_loc = raw_loc.astype(np.uint8)
+                loc_str = raw_loc.tobytes().decode("ascii").strip("\x00 ")
             elif "cell" in key.lower():
                 loc_str = "CellCenter"
 
@@ -144,14 +184,22 @@ def _read_cgns_hdf5(src_path: Any) -> Any:
                 fgrp = grp[field_name]
                 if not isinstance(fgrp, h5py.Group) or " data" not in fgrp:
                     continue
+                if fgrp.attrs.get("label", b"DataArray_t") not in ("DataArray_t", b"DataArray_t"):
+                    continue
                 farr = np.asarray(fgrp[" data"][()])
-                if loc_str.lower() == "cellcenter" and farr.shape[0] == total_cells and total_cells:
+                if loc_str.lower() == "cellcenter":
+                    if not farr.ndim or farr.shape[0] != total_cells or field_name in cell_data:
+                        raise ValueError(f"Invalid or duplicate CGNS cell field: {field_name}")
                     splits = np.cumsum(block_lengths)[:-1]
                     cell_data[str(field_name)] = [
                         np.ascontiguousarray(chunk) for chunk in np.split(farr, splits)
                     ]
-                elif farr.shape[0] == n_pts:
+                elif loc_str.lower() == "vertex" and farr.ndim and farr.shape[0] == n_pts:
+                    if field_name in point_data:
+                        raise ValueError(f"Duplicate CGNS vertex field: {field_name}")
                     point_data[str(field_name)] = np.ascontiguousarray(farr)
+                elif is_solution:
+                    raise ValueError(f"Unsupported location or size for CGNS field: {field_name}")
 
         return meshio.Mesh(
             points=points,
@@ -229,8 +277,10 @@ def _write_cgns_hdf5(mesh: Any, out_path: Any) -> None:
             )
             for fname, farr_raw in p_data.items():
                 farr = np.asarray(farr_raw)
-                if farr.shape[0] != pts.shape[0] or farr.dtype.kind not in ("i", "u", "f"):
-                    continue
+                if not farr.ndim or farr.shape[0] != pts.shape[0] or farr.dtype.kind not in "iuf":
+                    raise EngiBridgeError(
+                        ErrorCode.CONVERSION_FAILED, f"CGNS 节点场 {fname} 的数据类型或长度不匹配。"
+                    )
                 fgrp = sol.create_group(str(fname).replace("/", "_"))
                 fgrp.create_dataset(
                     " data",
@@ -244,16 +294,23 @@ def _write_cgns_hdf5(mesh: Any, out_path: Any) -> None:
         if c_data:
             valid_cfields: dict[str, Any] = {}
             for fname, chunks in c_data.items():
-                if len(chunks) != len(mesh.cells):
-                    continue
-                selected = [np.asarray(chunks[i]) for i in supported_indices]
-                if selected and all(c.dtype.kind in ("i", "u", "f") for c in selected):
-                    try:
-                        valid_cfields[str(fname).replace("/", "_")] = np.concatenate(
-                            selected, axis=0
-                        )
-                    except ValueError:
-                        continue
+                selected = (
+                    [np.asarray(chunks[i]) for i in supported_indices]
+                    if len(chunks) == len(mesh.cells)
+                    else []
+                )
+                if not selected or any(
+                    not arr.ndim or arr.dtype.kind not in "iuf" or len(arr) != len(block.data)
+                    for arr, block in zip(selected, supported_blocks, strict=True)
+                ):
+                    raise EngiBridgeError(
+                        ErrorCode.CONVERSION_FAILED,
+                        f"CGNS 单元场 {fname} 的数据类型或分块长度不匹配。",
+                    )
+                key = str(fname).replace("/", "_")
+                if key in valid_cfields:
+                    raise ValueError(f"Duplicate CGNS field after normalization: {key}")
+                valid_cfields[key] = np.concatenate(selected, axis=0)
             if valid_cfields:
                 csol = zone.create_group("FlowSolution_CellCenter")
                 cloc = csol.create_group("GridLocation")

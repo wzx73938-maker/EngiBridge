@@ -16,7 +16,7 @@ from typing import Literal
 from uuid import UUID
 
 from engibridge.core.errors import EngiBridgeError, ErrorCode
-from engibridge.core.formats import CATALOG, FormatSpec
+from engibridge.core.formats import CATALOG, UGRID_BINARY_TAGS, FormatSpec
 from engibridge.settings import Settings
 
 _DELIVERY_LOCK = threading.Lock()
@@ -97,6 +97,8 @@ def unique_path(directory: Path, filename: str) -> Path:
         return candidate
     stem = candidate.stem
     suffix = candidate.suffix
+    if filename.lower().endswith(".lb8.ugrid"):
+        stem, suffix = Path(stem).stem, ".lb8.ugrid"
     counter = 1
     while True:
         alt = directory / f"{stem} ({counter}){suffix}"
@@ -119,6 +121,10 @@ def unique_dir(parent: Path, dirname: str) -> Path:
 
 def build_output_name(source_stem: str, target: FormatSpec, source_format: str) -> str:
     ext = target.extensions[0] if target.extensions else f".{target.id}"
+    if source_format == "ugrid_binary" and Path(source_stem).suffix.lower() in UGRID_BINARY_TAGS:
+        source_stem = Path(source_stem).stem
+    if target.id == "ugrid_binary":
+        return f"{source_stem}.lb8.ugrid"
     if source_format == "mat" and target.id == "mat73":
         return f"{source_stem}_v73{ext}"
     if source_format == "mat73" and target.id == "mat":

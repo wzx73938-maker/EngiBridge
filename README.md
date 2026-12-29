@@ -1,6 +1,6 @@
 # EngiBridge
 
-**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.9　·　[AGPL-3.0-only](LICENSE)
+**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.10　·　[AGPL-3.0-only](LICENSE)
 
 同一个 STEP 零件，设计人员需要可编辑的实体，打印人员需要封闭的 STL，仿真人员需要填满内部的四面体网格。EngiBridge 可以从同一份源文件分别导出这三类结果，在转换前显示所用路径和可能损失的信息。文件在本机处理。
 
@@ -96,7 +96,8 @@ uv run --no-sync python -m engibridge
 | [六层复用与镜像 3MF](docs/samples/array.3mf) | 3MF → GLB → 3MF | 左右各 64 个实例，回到 3MF 后总长 384 mm、宽 4 mm、高 6 mm。若改用 STL，检查 1,536 个三角面和 6,144 mm³ 总体积。 |
 
 - **实体和薄片混合建网**适用于 STEP、BREP、IGES。独立曲面代表面几何，壳厚、材料、接触及约束需要在求解器中定义。直接把 STL 转成网格格式通常只得到表面单元。
-- **3MF 重复零件**。当文件包含一个 `.model` 时，软件会按装配引用核对实例数量，检查缺件和循环引用。多模型包仍走原有读取流程，需单独检查。几何实例与原 CAD 设计树、装配配合是不同的信息。跨软件查看 GLB 时还要核对长度单位。
+- **3MF 跨模型引用**。程序按包内模型路径和对象编号查找零件，以主模型的摆放指令为准，避免子模型的独立摆放混入装配。若引用缺失、形成循环、变换奇异或模型长度单位不一致，转换会停止。原 CAD 的设计树和装配配合不会随网格恢复。
+- **怎么查位置偏差**。把[英寸装配测试件](docs/samples/rotated.3mf)转成 STL。两个实例先发生局部平移，再绕 Z 轴旋转 90° 并摆放。按毫米查看，包围盒下角应为 `(203.2, 50.8, -76.2)`，上角应为 `(558.8, 101.6, 76.2)`。只数零件无法发现整体错位。STL 本身不记录单位。
 
 ## 仿真数据回读
 
@@ -113,7 +114,7 @@ uv run --no-sync python -m engibridge
 
 - **高阶单元转表面**时，20 节点和 27 节点六面体会使用边中点，27 节点单元还使用面心。相邻单元共享的内部面会被剔除。得到的三角面仍近似原曲面。
 - **写入 Gmsh MSH** 时，通常使用 4.1，按实体重排节点时同步调整连接关系和节点场。若同一单元块有多种标签，或实体分类无法一致写出，会改用 2.2 逐单元记录标签。上面的双分区样件就会使用 2.2。节点实体分类或集合可能丢失，接收端若限定版本请先确认。
-- **验证范围**见[工程格式互转测试](tests/unit/test_engineering_accuracy.py)和[几何与场数据测试](tests/unit/test_engineering_transfer.py)。前者用长方体覆盖 8 种表面格式之间的 56 个方向，用单四面体覆盖 15 种仿真网格格式之间的 210 个方向。测试回读格式和几何，复杂装配、混合单元及求解器专有数据需要另行验证。
+- **验证范围**见[工程格式互转测试](tests/unit/test_engineering_accuracy.py)和[几何与场数据测试](tests/unit/test_engineering_transfer.py)。前者用长方体覆盖 8 种表面格式之间的 56 个方向，用单四面体覆盖 16 个仿真网格格式条目之间的 240 个方向（含 UGRID 文本与二进制）。测试回读格式和几何，复杂装配、混合单元及求解器专有数据需要另行验证。
 
 ### Netgen VOL 与 AFLR UGRID 怎么选
 
@@ -122,9 +123,14 @@ uv run --no-sync python -m engibridge
 | 文件 | 适用场景 | 保留内容与限制 |
 | --- | --- | --- |
 | Netgen `.vol` | 交换有限元网格与整数分区 | 支持线性单元和部分二次单元（如 10 节点四面体）。保留一组 `netgen:index` 编号。导出编号范围 0 至 100,000，未指定时默认 1。 |
-| AFLR `.ugrid` | 交换 CFD 基本网格与表面边界编号 | 读写 ASCII 文本，坐标按双精度处理。支持三角形、四边形、四面体、金字塔、棱柱和六面体。仅表面保留 `ugrid:ref` 编号。不支持二进制变体、高阶单元和追加数据段。 |
+| AFLR `.ugrid` | 交换 CFD 基本网格与表面边界编号 | 读写 ASCII 文本，坐标按双精度处理。支持三角形、四边形、四面体、金字塔、棱柱和六面体。仅表面保留 `ugrid:ref` 编号。不支持高阶单元和追加数据段。 |
+| AFLR 二进制 `.lb8.ugrid` | 在 CFD 工具之间传递二进制网格 | 读入 `.b4`、`.lb4`、`.b8`、`.lb8`、`.b8l`、`.lb8l` 六种 C 二进制编码。统一导出小端双精度坐标、32 位整数编号。单精度源文件已丢失的精度无法恢复。 |
 
-两种格式写出后都会回读坐标、单元连接和编号。它们不会保留完整场数据、载荷、求解参数和材料名称。需要传递温度或应力时建议用 VTU。将几何转成网格后，还需在求解器里定义并核查边界条件。
+**二进制网格怎么转**。下载 [LB8 测试件](docs/samples/channel.lb8.ugrid)，保留文件名中的 `.lb8`。选择「AFLR UGRID」导出文本，或选择 VTU 检查单元。反向转换时选「AFLR UGRID 二进制 (LB8)」。重名时会生成 `channel (1).lb8.ugrid`。程序在分配网格数组前核对文件长度和计数，不支持 Fortran 记录、追加段或高阶单元。
+
+Netgen 和 UGRID 写出后都会回读坐标、单元连接和编号。它们不会保留完整场数据、载荷、求解参数和材料名称。需要传递温度或应力时建议用 VTU。将几何转成网格后，还需在求解器里定义并核查边界条件。
+
+**CGNS 混合单元**。支持 HDF5 单区域网格，能按原始编号读取同一 `MIXED` 段内的三角形、四边形、四面体、金字塔、棱柱和六面体。写回时按连续的同类单元分段。传递压力、速度等数据时，先确认是节点场（`Vertex`）还是单元场（`CellCenter`），再检查每个分块的数值。仅支持完整排列的场。多区域、局部索引场、编号断档或重叠会被拒绝。可查看[混合单元及压力场测试](tests/unit/test_cgns_precision.py)。
 
 **AVS-UCD 往返**会按单元类型转换局部节点顺序，按编号关联场值。遇到节点编号重复、场值缺行或分量数冲突会提示错误，避免把温度或应力分配给错误的节点或单元。
 
@@ -136,13 +142,13 @@ uv run --no-sync python -m engibridge
 
 ## 转换能力
 
-当前注册 55 个公开格式条目和 146 个转换器，数量包含同扩展名的不同格式及内部转换步骤。可用方向取决于输入文件内容和已安装的引擎。常用开放格式可在本地处理，部分专有格式仍需对应软件及许可。复杂版式、字体、装配约束、物理场和单位并非在所有格式间都能完整保留。
+当前注册 56 个公开格式条目和 148 个转换器，数量包含同扩展名的不同格式及内部转换步骤。可用方向取决于输入文件内容和已安装的引擎。常用开放格式可在本地处理，部分专有格式仍需对应软件及许可。复杂版式、字体、装配约束、物理场和单位并非在所有格式间都能完整保留。
 
 | 类别 | 按上述步骤安装的本地引擎 | 可选 Python 扩展（`uv sync --extra ...`） | 本机软件/CLI 桥接（已装自动启用） |
 | --- | --- | --- | --- |
 | **3D CAD B-Rep** | 通过 Gmsh 的 OpenCASCADE 内核处理 `.step/.stp` ↔ `.iges/.igs` ↔ `.brep`（内部按毫米处理）。可从 `.fcstd` 提取内嵌实体。表面离散和内置四面体建网均可选三档精度 | `cadquery-ocp`（`--extra cad-ocp`） | `.sldprt/.sldasm/.slddrw`（SOLIDWORKS COM 直出 STL/STEP/IGES/X_T/DXF/PDF）、`.catpart/.catproduct`（CATIA V5 COM）、`.fcstd`（FreeCAD 参数化增强） |
 | **3D 表面网格** | `.stl`（Binary/ASCII 切换 + 顶点焊接）、`.obj`、`.ply`、`.off`、`.3mf`、`.glb`、`.gltf`、`.amf`（ISO/ASTM 52915） | — | — |
-| **CAE 仿真网格** | `.msh`（Gmsh 4.1 或 2.2，详见[标签与物理场](#仿真数据回读) / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（2D/3D `Elements_t` + `FlowSolution` 物理场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.vol`（Netgen）、`.ugrid`（AFLR ASCII）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
+| **CAE 仿真网格** | `.msh`（Gmsh 4.1 或 2.2，详见[标签与物理场](#仿真数据回读) / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（2D/3D `Elements_t` + `FlowSolution` 物理场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.vol`（Netgen）、`.ugrid`（AFLR ASCII 和 C 二进制）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
 | **2D 工程图纸** | PNG / JPG / 单页 TIFF → DXF / SVG 轮廓、中心线与切缝补偿、`.dxf` ↔ `.svg`、`.dxf/.svg → .pdf/.png`、矢量 `.pdf → .dxf/.svg`（按纸面毫米提取路径） | — | `.dwg ↔ .dxf`（ODA File Converter） |
 | **文档与图片** | PDF ↔ DOCX，TXT ↔ DOCX，TXT ↔ PDF，PNG / JPG / TIFF 互转及与 PDF 互转 | — | 安装 Word 后优先使用原生 DOCX 导出 PDF |
 | **科学计算 / MATLAB** | `.mat`（v4~v7.2 含嵌套 struct/稀疏矩阵/复数 与 v7.3 HDF5）、`.csv`（GB18030/UTF-8 读取、UTF-8 BOM 输出、多表自动分目录）、`.tsv`、`.txt`/`.dat`（数值工程表）、`.xlsx`（支持多 Sheet）、`.json`、`.h5/.hdf5`、`.npy`、`.npz` | `.parquet`（`--extra parquet`） | — |

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+UGRID_BINARY_TAGS = {".lb8", ".lb4", ".b8", ".b4", ".lb8l", ".b8l"}
 SniffFn = Callable[[bytes, Path], float]
 _TECPLOT_VARS_RE = re.compile(rb"\bVARIABLES\s*=", re.IGNORECASE)
 _TECPLOT_ZONE_RE = re.compile(
@@ -548,6 +549,15 @@ _SPECS: tuple[FormatSpec, ...] = (
         Category.CAE,
         ("AFLR", "CFD"),
         "ASCII 非结构化网格，包含三角形与四边形边界编号",
+    ),
+    FormatSpec(
+        "ugrid_binary",
+        "AFLR UGRID 二进制 (LB8)",
+        (".ugrid",),
+        Category.CAE,
+        ("AFLR", "CFD"),
+        "读取 C 二进制网格，导出小端双精度 .lb8.ugrid",
+        sniff=lambda _, p: 0.85 if Path(p.stem).suffix.lower() in UGRID_BINARY_TAGS else 0.0,
     ),
     FormatSpec(
         "medit",

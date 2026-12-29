@@ -12,38 +12,85 @@ from engibridge.converters.mesh.common import export_trimesh_artifact, load_trim
 from engibridge.converters.registry import register
 from engibridge.core.errors import EngiBridgeError, ErrorCode
 
+_Object = tuple[str, str]
+_Reference = tuple[_Object, str | None]
+_PART_PATH = "{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path"
 
-def _assembly_instances(path: Path, scene: Any, ctx: ConversionContext) -> Any:
-    """Check single-model build paths before accepting a flattened scene."""
-    import numpy as np
-    import trimesh
 
+def _root_part(archive: zipfile.ZipFile, files: dict[str, str], etree: Any) -> str:
+    if "_rels/.rels" in files:
+        with archive.open(files["_rels/.rels"]) as stream:
+            for _, rel in etree.iterparse(
+                stream, tag="{*}Relationship", resolve_entities=False, no_network=True
+            ):
+                if (
+                    rel.get("Type")
+                    == "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
+                ):
+                    return str(rel.attrib["Target"]).strip("/").lower()
+    return "3d/3dmodel.model"
+
+
+def _assembly_parts(
+    archive: zipfile.ZipFile, ctx: ConversionContext
+) -> tuple[dict[_Object, list[_Reference]], dict[_Object, None], bool]:
+    """Follow production references in the same resource order as the mesh loader."""
     etree = importlib.import_module("lxml.etree")
-
-    # Traverse just the graph records. Trimesh loads geometry in resource order,
-    # but duplicate part numbers and deeply reused components may lose paths.
-    groups: dict[str, list[Any]] = {}
-    meshes: dict[str, None] = {}
-    with zipfile.ZipFile(path) as archive:
-        parts = [n for n in archive.namelist() if n.lower().endswith(".model")]
-        if len(parts) != 1:
-            return scene
-        with archive.open(parts[0]) as stream:
-            tags = ("{*}object", "{*}build", "{*}vertices", "{*}triangles")
+    groups: dict[_Object, list[_Reference]] = {}
+    meshes: dict[_Object, None] = {}
+    files = {n.lower(): n for n in archive.namelist()}
+    root = _root_part(archive, files, etree)
+    parts = [root]
+    seen = {root}
+    unit = ""
+    tags = ("{*}object", "{*}build", "{*}vertices", "{*}triangles", "{*}model")
+    for part in parts:
+        ctx.check_cancelled()
+        with archive.open(files[part]) as stream:
             for _, el in etree.iterparse(stream, tag=tags, resolve_entities=False, no_network=True):
-                if el.tag.endswith("object"):
-                    key = el.attrib["id"]
+                if el.tag.endswith("model"):
+                    current = el.get("unit", "millimeter").strip().lower()
+                    if current == "millimeters":
+                        current = "millimeter"
+                    if unit and unit != current:
+                        raise EngiBridgeError(
+                            ErrorCode.CONVERSION_FAILED,
+                            "3MF 根装配与子模型单位不一致，请先统一长度单位。",
+                        )
+                    unit = current
+                elif el.tag.endswith("object"):
+                    key = (part, el.attrib["id"])
                     if key in groups or key in meshes:
                         raise ValueError("Duplicate 3MF object ID")
                     if el.find("{*}mesh") is not None:
                         meshes[key] = None
                     else:
-                        groups[key] = [dict(c.attrib) for c in el.iter("{*}component")]
-                elif el.tag.endswith("build"):
-                    groups[""] = [dict(c.attrib) for c in el.iter("{*}item")]
+                        groups[key] = []
+                        for c in el.iter("{*}component"):
+                            child = c.get(_PART_PATH, part).strip("/").lower()
+                            if child not in seen:
+                                seen.add(child)
+                                parts.append(child)
+                            ref = (child, c.attrib["objectid"])
+                            groups[key].append((ref, c.get("transform")))
+                elif part == root and el.tag.endswith("build"):
+                    groups["", ""] = [
+                        ((root, c.attrib["objectid"]), c.get("transform"))
+                        for c in el.iter("{*}item")
+                    ]
                 el.clear()
+    return groups, meshes, len(parts) > 1
+
+
+def _assembly_instances(path: Path, scene: Any, ctx: ConversionContext) -> Any:
+    """Validate build paths, including duplicate part numbers and reused components."""
+    import numpy as np
+    import trimesh
+
+    with zipfile.ZipFile(path) as archive:
+        groups, meshes, multipart = _assembly_parts(archive, ctx)
     names = dict(zip(meshes, scene.geometry, strict=True))
-    queue: list[tuple[str, Any, frozenset[str]]] = [("", np.eye(4), frozenset())]
+    queue: list[tuple[_Object, Any, frozenset[_Object]]] = [(("", ""), np.eye(4), frozenset())]
     instances = []
     while queue:
         key, matrix, parents = queue.pop()
@@ -55,15 +102,16 @@ def _assembly_instances(path: Path, scene: Any, ctx: ConversionContext) -> Any:
         if len(queue) + len(instances) + len(groups[key]) > 250_000:
             raise ValueError("Too many 3MF instances")
         ctx.check_cancelled()
-        for item in reversed(groups[key]):
+        for ref, transform in reversed(groups[key]):
             local = np.eye(4)
-            if "transform" in item:
-                local[:3, :] = np.array(item["transform"].split(), dtype=float).reshape(4, 3).T
+            if transform is not None:
+                local[:3, :] = np.array(transform.split(), dtype=float).reshape(4, 3).T
             absolute = matrix @ local
-            if not np.isfinite(absolute).all():
+            if not np.isfinite(absolute).all() or np.linalg.slogdet(absolute[:3, :3])[0] == 0:
                 raise ValueError("Invalid 3MF transform")
-            queue.append((item["objectid"], absolute, parents | {key}))
-    if len(instances) == len(scene.graph.nodes_geometry):
+            queue.append((ref, absolute, parents | {key}))
+    # A child build can mask a missing root instance even when counts match.
+    if not multipart and len(instances) == len(scene.graph.nodes_geometry):
         return scene
     corrected = trimesh.Scene(metadata=scene.metadata.copy())
     for i, (name, matrix) in enumerate(instances):

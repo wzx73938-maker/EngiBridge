@@ -1,9 +1,9 @@
-"""Netgen VOL and AFLR ASCII UGRID geometry with checked region labels."""
+"""Netgen VOL and AFLR UGRID geometry with checked region labels."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, BinaryIO, ClassVar
 
 from engibridge.converters.base import Artifact, BaseConverter, ConversionContext, Fidelity
 from engibridge.converters.cae.common import (
@@ -16,6 +16,7 @@ from engibridge.converters.cae.common import (
 )
 from engibridge.converters.registry import register
 from engibridge.core.errors import EngiBridgeError, ErrorCode
+from engibridge.core.formats import UGRID_BINARY_TAGS
 
 _UGRID = {"triangle": 3, "quad": 4, "tetra": 4, "pyramid": 5, "wedge": 6, "hexahedron": 8}
 _NETGEN = {
@@ -153,30 +154,52 @@ class NetgenWriteConverter(BaseConverter):
         return out
 
 
-def _read_ugrid(path: Path) -> Any:
-    # meshio's ASCII reader rounds coordinates to float32. Read the same
-    # one-based layout directly as float64, including both boundary sections.
+def _ugrid_header(stream: BinaryIO, path: Path, binary: bool) -> tuple[int, list[int], str, str]:
+    np = import_numpy()
+    size = path.stat().st_size
+    if binary:
+        tag = Path(path.stem).suffix.lower()
+        if tag not in UGRID_BINARY_TAGS:
+            raise ValueError("Missing binary UGRID encoding suffix")
+        endian = "<" if tag.startswith(".l") else ">"
+        integer = endian + ("i8" if tag.endswith("l") else "i4")
+        real = endian + ("f4" if tag.endswith("4") else "f8")
+        header = np.fromfile(stream, dtype=integer, count=7)
+    else:
+        # Read text directly as float64, avoiding meshio's float32 conversion.
+        integer, real = "int64", "float64"
+        header = stream.readline(4096).split()
+        if not all(v.isdigit() for v in header):
+            raise ValueError("Invalid ASCII UGRID header")
+    if len(header) != 7:
+        raise ValueError("Invalid UGRID header length")
+    n, *counts = map(int, header)
+    if n < 1 or min(counts) < 0 or not any(counts):
+        raise ValueError("Invalid number of points or elements")
+    indices = sum(k * w for k, w in zip(counts, _UGRID.values(), strict=True)) + sum(counts[:2])
+    if binary:
+        expected = (7 + indices) * np.dtype(integer).itemsize + 3 * n * np.dtype(real).itemsize
+        if expected != size:
+            raise ValueError("UGRID byte count does not match its header or encoding")
+    elif 3 * n + indices > size:
+        raise ValueError("Truncated ASCII UGRID")
+    return n, counts, integer, real
+
+
+def _read_ugrid(path: Path, *, binary: bool = False) -> Any:
     np = import_numpy()
     with path.open("rb") as stream:
-        header = stream.readline(4096).split()
-        if len(header) != 7 or not all(v.isdigit() for v in header):
-            raise ValueError("Expected a seven-count ASCII header")
-        n, *counts = map(int, header)
-        total = (
-            3 * n
-            + sum(k * w for k, w in zip(counts, _UGRID.values(), strict=True))
-            + sum(counts[:2])
-        )
-        if n < 1 or not any(counts) or total > path.stat().st_size:
-            raise ValueError("Invalid number of points or elements")
+        n, counts, integer, real = _ugrid_header(stream, path, binary)
 
-        def read(size: int, dtype: str = "int64") -> Any:
-            data = np.fromfile(stream, dtype=dtype, count=size, sep=" ")
+        def read(size: int, *, coords: bool = False) -> Any:
+            data = np.fromfile(
+                stream, dtype=real if coords else integer, count=size, sep="" if binary else " "
+            )
             if len(data) != size:
                 raise ValueError("Truncated UGRID section")
-            return data
+            return data.astype(np.float64 if coords else np.int64, copy=False)
 
-        points = read(n * 3, "float64").reshape(n, 3)
+        points = read(n * 3, coords=True).reshape(n, 3)
         cells = []
         labels: list[Any] = []
         for kind, count in zip(_UGRID, counts, strict=True):
@@ -199,24 +222,33 @@ def _read_ugrid(path: Path) -> Any:
     return mesh
 
 
-def _write_ugrid(path: Path, mesh: Any) -> None:
+def _write_ugrid(path: Path, mesh: Any, *, binary: bool) -> None:
     np = import_numpy()
     blocks = mesh.cells_dict
     refs = mesh.cell_data_dict["ugrid:ref"]
-    with path.open("w", encoding="ascii", newline="\n") as stream:
+    with path.open("wb") as stream:
+
+        def write(values: Any, *, coords: bool = False) -> None:
+            if binary:
+                if not coords and np.max(values) > 2_147_483_647:
+                    raise ValueError("LB8 index exceeds signed 32-bit range")
+                np.asarray(values, dtype="<f8" if coords else "<i4").tofile(stream)
+            else:
+                np.savetxt(stream, values, fmt="%.17g" if coords else "%d")
+
         counts = [len(mesh.points), *(len(blocks.get(k, ())) for k in _UGRID)]
-        stream.write(" ".join(map(str, counts)) + "\n")
-        np.savetxt(stream, mesh.points, fmt="%.17g")
+        write([counts])
+        write(mesh.points, coords=True)
         for kind in _UGRID:
             if kind == "tetra":
                 for surface in _SURFACE:
                     if surface in refs:
-                        np.savetxt(stream, refs[surface], fmt="%d")
+                        write(refs[surface])
             if kind in blocks:
                 nodes = blocks[kind].astype(np.int64) + 1
                 if kind == "pyramid":
                     nodes = nodes[:, [1, 0, 4, 2, 3]]
-                np.savetxt(stream, nodes, fmt="%d")
+                write(nodes)
 
 
 @register
@@ -232,16 +264,24 @@ class UgridReadConverter(BaseConverter):
         if src.path is None or not src.path.is_file():
             raise EngiBridgeError(ErrorCode.FILE_NOT_FOUND, "找不到 UGRID 文件。")
         ctx.check_cancelled()
-        ctx.report(0.1, "读取 ASCII UGRID 网格")
+        binary = self.source == "ugrid_binary"
+        ctx.report(0.1, "读取 UGRID 网格")
         try:
-            mesh = _read_ugrid(src.path)
+            mesh = _read_ugrid(src.path, binary=binary)
         except (OSError, ValueError, OverflowError) as exc:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED,
-                "无法读取 UGRID，请检查计数、节点编号和文件完整性，仅支持基本 ASCII 网格。",
+                "无法读取 UGRID，请核对编码后缀、单元计数、节点编号和文件完整性。",
                 details=str(exc),
             ) from exc
         return Artifact.memory(self.target, mesh, source_format=self.source)
+
+
+@register
+class UgridBinaryReadConverter(UgridReadConverter):
+    id: ClassVar[str] = "cae.ugrid_binary_read"
+    source: ClassVar[str] = "ugrid_binary"
+    loss_note: ClassVar[str] = "读取 C 二进制基本网格和表面编号，不支持追加数据段。"
 
 
 @register
@@ -256,30 +296,33 @@ class UgridWriteConverter(BaseConverter):
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
         ctx.check_cancelled()
         mesh = _prepare(src, netgen=False)
-        path = ctx.output_path(".ugrid")
-        if Path(path.stem).suffix.lower() in {
-            ".b8l",
-            ".b8",
-            ".b4",
-            ".lb8l",
-            ".lb8",
-            ".lb4",
-            ".r8",
-            ".r4",
-            ".lr8",
+        binary = self.target == "ugrid_binary"
+        path = ctx.output_path(".lb8.ugrid" if binary else ".ugrid")
+        if not binary and Path(path.stem).suffix.lower() in UGRID_BINARY_TAGS | {
             ".lr4",
+            ".lr8",
+            ".r4",
+            ".r8",
         }:
-            raise EngiBridgeError(
-                ErrorCode.CONVERSION_FAILED,
-                "文件名包含 UGRID 二进制标识，请去掉 .lb8 等后缀后再导出文本。",
-            )
-        ctx.report(0.25, "写入 ASCII UGRID 网格")
+            if src.meta.get("source_format") != "ugrid_binary":
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    "文件名包含 UGRID 二进制标识，请去掉 .lb8 等后缀后再导出文本。",
+                )
+            path = ctx.output_path(".ascii.ugrid")
+        ctx.report(0.25, "写入 UGRID 网格")
         try:
-            _write_ugrid(path, mesh)
+            _write_ugrid(path, mesh, binary=binary)
             ctx.check_cancelled()
-            _verify(mesh, _read_ugrid(path))
+            _verify(mesh, _read_ugrid(path, binary=binary))
         except (OSError, ValueError, OverflowError) as exc:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED, "UGRID 网格写入或回读失败。", details=str(exc)
             ) from exc
         return Artifact.file(self.target, path)
+
+
+@register
+class UgridBinaryWriteConverter(UgridWriteConverter):
+    id: ClassVar[str] = "cae.ugrid_binary_write"
+    target: ClassVar[str] = "ugrid_binary"

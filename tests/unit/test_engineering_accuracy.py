@@ -284,6 +284,7 @@ VOLUME = (
     "medit",
     "netgen",
     "ugrid",
+    "ugrid_binary",
 )
 
 
