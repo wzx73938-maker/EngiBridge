@@ -4,8 +4,7 @@ Provides content-based sniffers (including Tecplot ``.dat`` vs numeric ``.dat`` 
 and ``EXTRA_CAE_FORMAT_SPECS`` ready for Step 3 ``formats.py`` integration.
 Converters register conditionally only when their format IDs are present in ``CATALOG``.
 
-Note: AFLR ``.ugrid`` was empirically tested and intentionally excluded because plain ``.ugrid``
-fails roundtrip under meshio 5.3.5 + NumPy 2.x ASCII formatting.
+AFLR UGRID uses a separate ASCII implementation in cfd_interchange.py.
 """
 
 from __future__ import annotations
@@ -55,6 +54,19 @@ _AVS_TO_MESHIO: dict[str, str] = {
     "pyr": "pyramid",
     "prism": "wedge",
     "hex": "hexahedron",
+}
+
+
+# Map AVS local vertex order to the mesh hub convention used by meshio.
+_AVS_CONNECTIVITY = {
+    "vertex": (0,),
+    "line": (0, 1),
+    "triangle": (0, 1, 2),
+    "quad": (0, 1, 2, 3),
+    "tetra": (0, 1, 3, 2),
+    "pyramid": (1, 2, 3, 4, 0),
+    "wedge": (3, 4, 5, 0, 1, 2),
+    "hexahedron": (4, 5, 6, 7, 0, 1, 2, 3),
 }
 
 
@@ -250,6 +262,8 @@ def _read_avsucd_ascii(src_path: Path) -> Any:
     if len(header_tokens) != 5:
         raise ValueError("AVS-UCD 文件头必须包含 5 个整数字段。")
     num_nodes, num_cells, num_node_data, num_cell_data, _ = (int(t) for t in header_tokens)
+    if min(num_node_data, num_cell_data) < 0:
+        raise ValueError("AVS-UCD 物理场分量数不能为负数。")
     if num_nodes <= 0 or num_cells <= 0:
         raise ValueError("AVS-UCD 节点数或单元数必须大于 0。")
 
@@ -265,6 +279,8 @@ def _read_avsucd_ascii(src_path: Path) -> Any:
         if len(parts) < 4:
             raise ValueError(f"AVS-UCD 节点行格式错误：{raw_lines[pos + i]}")
         nid = int(parts[0])
+        if nid in node_id_to_idx:
+            raise ValueError("AVS-UCD 节点编号重复。")
         node_id_to_idx[nid] = i
         points[i, 0] = float(parts[1])
         points[i, 1] = float(parts[2])
@@ -287,7 +303,10 @@ def _read_avsucd_ascii(src_path: Path) -> Any:
         m_type = _AVS_TO_MESHIO.get(avs_type)
         if m_type is None:
             raise ValueError(f"不支持的 AVS-UCD 单元类型：{avs_type}")
-        conn = [node_id_to_idx[int(nid_s)] for nid_s in parts[3:]]
+        order = _AVS_CONNECTIVITY[m_type]
+        if cid in cell_id_to_seq or len(parts) != 3 + len(order):
+            raise ValueError("AVS-UCD 单元编号重复或连接表长度不正确。")
+        conn = [node_id_to_idx[int(parts[3 + i])] for i in order]
         cell_id_to_seq[cid] = seq
         if not blocks_type or blocks_type[-1] != m_type:
             blocks_type.append(m_type)
@@ -312,11 +331,17 @@ def _read_avsucd_ascii(src_path: Path) -> Any:
         n_rows: int,
         id_map: dict[int, int],
     ) -> tuple[int, dict[str, Any]]:
-        if expected_total_comps <= 0 or start_pos >= len(raw_lines):
+        if expected_total_comps == 0:
             return start_pos, {}
         comp_tokens = raw_lines[start_pos].split()
         n_fields = int(comp_tokens[0])
         comp_sizes = [int(t) for t in comp_tokens[1 : 1 + n_fields]]
+        if (
+            len(comp_sizes) != n_fields
+            or any(c <= 0 for c in comp_sizes)
+            or sum(comp_sizes) != expected_total_comps
+        ):
+            raise ValueError("AVS-UCD 物理场分量数与文件头不符。")
         cur = start_pos + 1
         names: list[str] = []
         for _ in range(n_fields):
@@ -325,11 +350,17 @@ def _read_avsucd_ascii(src_path: Path) -> Any:
             names.append(fname or f"field_{len(names)}")
             cur += 1
         total_c = sum(comp_sizes)
+        if len(set(names)) != n_fields or cur + n_rows > len(raw_lines):
+            raise ValueError("AVS-UCD 物理场名称重复或数据不完整。")
         mat = np.empty((n_rows, total_c), dtype=np.float64)
+        seen: set[int] = set()
         for row_i in range(n_rows):
             parts = raw_lines[cur + row_i].split()
             rid = int(parts[0])
-            target_idx = id_map.get(rid, row_i)
+            if len(parts) != total_c + 1 or rid not in id_map or rid in seen:
+                raise ValueError("AVS-UCD 物理场分量缺失或关联编号无效。")
+            seen.add(rid)
+            target_idx = id_map[rid]
             mat[target_idx, :] = [float(v) for v in parts[1 : 1 + total_c]]
         cur += n_rows
         fields: dict[str, Any] = {}

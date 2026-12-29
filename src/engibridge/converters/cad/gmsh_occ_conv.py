@@ -230,9 +230,9 @@ def import_occ_shapes(
     gmsh.option.setNumber("Geometry.OCCBoundsUseStl", 1)
 
     suffix = src_path.suffix.lower() or f".{source_format}"
-    imported: list[tuple[int, int]] = []
+    # Import all dimensions so free shells next to solids are not discarded.
     try:
-        imported = list(gmsh.model.occ.importShapes(str(src_path.resolve())))
+        gmsh.model.occ.importShapes(str(src_path.resolve()), highestDimOnly=False)
     except Exception as exc:
         staged = _safe_occ_import_path(src_path, work_dir, suffix)
         if source_format == "iges" and "Could not set OpenCASCADE target unit" in str(exc):
@@ -240,11 +240,11 @@ def import_occ_shapes(
             # import. Use its native mm default for this read only, then re-pin MM.
             gmsh.option.setString("Geometry.OCCTargetUnit", "")
             try:
-                imported = list(gmsh.model.occ.importShapes(str(staged.resolve())))
+                gmsh.model.occ.importShapes(str(staged.resolve()), highestDimOnly=False)
             finally:
                 _pin_occ_canonical_units(gmsh)
         elif staged != src_path:
-            imported = list(gmsh.model.occ.importShapes(str(staged.resolve())))
+            gmsh.model.occ.importShapes(str(staged.resolve()), highestDimOnly=False)
         else:
             raise
 
@@ -261,7 +261,7 @@ def import_occ_shapes(
     if heal_solids and not vols and surfs:
         with suppress(Exception):
             gmsh.model.occ.healShapes(
-                dimTags=imported,
+                dimTags=surfs,
                 tolerance=1e-4,
                 fixDegenerated=True,
                 fixSmallEdges=True,
@@ -283,8 +283,10 @@ def import_occ_shapes(
             f"{source_format.upper()} 文件几何包围盒无效。",
             hint="请检查源 CAD 模型是否存在退化或无穷大坐标。",
         )
-    entities = vols if vols else surfs
-    return entities, bbox
+    # Healing can renumber faces. Classify independent sheets only afterwards.
+    boundary = set(gmsh.model.getBoundary(vols, combined=False, oriented=False)) if vols else set()
+    free_faces = [face for face in gmsh.model.getEntities(2) if face not in boundary]
+    return vols + free_faces, bbox
 
 
 def _ensure_outward_normals(mesh: Any, trimesh: Any) -> Any:
@@ -652,7 +654,7 @@ class GmshFcstdToBrepConverter(BaseConverter):
             with gmsh_occ_session() as gmsh:
                 for brp_file in staged_files:
                     ctx.check_cancelled()
-                    if not gmsh.model.occ.importShapes(str(brp_file)):
+                    if not gmsh.model.occ.importShapes(str(brp_file), highestDimOnly=False):
                         raise EngiBridgeError(
                             ErrorCode.CONVERSION_FAILED,
                             "文档中有无法导入的几何体，已停止以避免遗漏零件。",

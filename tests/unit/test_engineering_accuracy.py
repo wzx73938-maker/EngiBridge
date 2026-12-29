@@ -282,6 +282,8 @@ VOLUME = (
     "tecplot",
     "xdmf",
     "medit",
+    "netgen",
+    "ugrid",
 )
 
 

@@ -163,7 +163,7 @@ class _GmshVolumeMeshBase(BaseConverter):
         try:
             with gmsh_occ_session() as gmsh:
                 ctx.report(0.25, f"导入 {self.source.upper()} 实体至 OpenCASCADE")
-                _, bbox = import_occ_shapes(
+                entities, bbox = import_occ_shapes(
                     gmsh,
                     src.path,
                     ctx.work_dir,
@@ -195,10 +195,16 @@ class _GmshVolumeMeshBase(BaseConverter):
                 gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
                 gmsh.option.setNumber("Mesh.Binary", 0)
 
-                has_volumes = bool(gmsh.model.getEntities(3))
+                has_volumes = any(dim == 3 for dim, _ in entities)
+                sheets = {tag for dim, tag in entities if dim == 2}
                 ctx.report(0.5, "生成三维四面体体网格中" if has_volumes else "生成二维曲面网格中")
                 gmsh.model.mesh.generate(3 if has_volumes else 2)
                 ctx.check_cancelled()
+                if has_volumes and sheets:
+                    # Only the solid skin is redundant; standalone shells carry their own cells.
+                    for _, tag in gmsh.model.getEntities(2):
+                        if tag not in sheets:
+                            gmsh.model.mesh.removeElements(2, tag)
                 gmsh.write(str(tmp_msh))
         except EngiBridgeError:
             raise
@@ -231,7 +237,9 @@ class _GmshVolumeMeshBase(BaseConverter):
         nonempty = [i for i, block in enumerate(mesh.cells) if len(block.data)]
         volumes = [i for i in nonempty if mesh.cells[i].type in _VOLUME_CELL_TYPES]
         surfaces = [i for i in nonempty if mesh.cells[i].type in _SURFACE_CELL_TYPES]
-        selected = volumes or surfaces or nonempty
+        if (has_volumes and not volumes) or (sheets and not surfaces):
+            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "网格未包含预期的实体或独立曲面。")
+        selected = volumes + (surfaces if sheets else [])
         if len(mesh.points) == 0 or not selected:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED,

@@ -486,7 +486,7 @@ _SPECS: tuple[FormatSpec, ...] = (
         "ISO/ASTM 52915 增材制造三维网格与色彩格式",
         sniff=_sniff_amf,
     ),
-    # CAE Simulation Mesh (9)
+    # CAE Simulation Mesh
     FormatSpec(
         "msh_gmsh",
         "Gmsh 网格",
@@ -531,6 +531,23 @@ _SPECS: tuple[FormatSpec, ...] = (
         ("ParaView", "FEniCS"),
         "单网格 XDMF，导出时将数据内嵌至 XML",
         sniff=lambda head, _: 0.98 if b"<xdmf" in head[:1024].lower() else 0.0,
+    ),
+    FormatSpec(
+        "netgen",
+        "Netgen VOL",
+        (".vol",),
+        Category.CAE,
+        ("Netgen", "NGSolve"),
+        "Netgen 文本网格，包含单元区域及边界编号",
+        sniff=lambda head, _: 0.98 if head.lstrip().startswith(b"mesh3d") else 0.0,
+    ),
+    FormatSpec(
+        "ugrid",
+        "AFLR UGRID",
+        (".ugrid",),
+        Category.CAE,
+        ("AFLR", "CFD"),
+        "ASCII 非结构化网格，包含三角形与四边形边界编号",
     ),
     FormatSpec(
         "medit",
