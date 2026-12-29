@@ -543,6 +543,8 @@ def _sample_svg_arc(
 def _parse_svg_path_subpaths(
     d: str,
     mat: _Matrix2D = _IDENTITY,
+    *,
+    bulges: dict[tuple[int, int], float] | None = None,
 ) -> list[tuple[list[tuple[float, float]], bool]]:
     """Parse M/L/H/V/C/S/Q/T/A/Z (upper & lower) commands from an SVG path ``d`` string."""
     invalid = EngiBridgeError(
@@ -553,6 +555,8 @@ def _parse_svg_path_subpaths(
         raise invalid
     if any(not math.isfinite(float(t)) for t in tokens if not t.isalpha()):
         raise invalid
+    # DXF stores the arc on the starting vertex. Sampling callers omit this map.
+    direction = _circle_direction(mat) if bulges is not None else 0
     subpaths: list[tuple[list[tuple[float, float]], bool]] = []
     current_pts: list[tuple[float, float]] = []
     cur_x = 0.0
@@ -619,44 +623,22 @@ def _parse_svg_path_subpaths(
             last_ctrl = None
             last_cmd = cmd
             cmd = "L" if cmd == "M" else "l"
-        elif cmd in ("L", "l"):
-            if not (_is_num(idx) and _is_num(idx + 1)):
+        elif cmd in ("L", "l", "H", "h", "V", "v"):
+            if not _is_num(idx) or (cmd in "Ll" and not _is_num(idx + 1)):
                 raise invalid
-            x, y = float(tokens[idx]), float(tokens[idx + 1])
-            idx += 2
-            if cmd == "l":
-                x += cur_x
-                y += cur_y
+            x, y = cur_x, cur_y
+            if cmd not in "Vv":
+                x = float(tokens[idx]) + (cur_x if cmd.islower() else 0)
+                idx += 1
+            if cmd not in "Hh":
+                y = float(tokens[idx]) + (cur_y if cmd.islower() else 0)
+                idx += 1
             if not current_pts:
                 current_pts.append(_to_cad(cur_x, cur_y, mat))
+            point = _to_cad(x, y, mat)
+            if point != current_pts[-1]:
+                current_pts.append(point)
             cur_x, cur_y = x, y
-            current_pts.append(_to_cad(cur_x, cur_y, mat))
-            last_ctrl = None
-            last_cmd = cmd
-        elif cmd in ("H", "h"):
-            if not _is_num(idx):
-                raise invalid
-            x = float(tokens[idx])
-            idx += 1
-            if cmd == "h":
-                x += cur_x
-            if not current_pts:
-                current_pts.append(_to_cad(cur_x, cur_y, mat))
-            cur_x = x
-            current_pts.append(_to_cad(cur_x, cur_y, mat))
-            last_ctrl = None
-            last_cmd = cmd
-        elif cmd in ("V", "v"):
-            if not _is_num(idx):
-                raise invalid
-            y = float(tokens[idx])
-            idx += 1
-            if cmd == "v":
-                y += cur_y
-            if not current_pts:
-                current_pts.append(_to_cad(cur_x, cur_y, mat))
-            cur_y = y
-            current_pts.append(_to_cad(cur_x, cur_y, mat))
             last_ctrl = None
             last_cmd = cmd
         elif cmd in ("C", "c"):
@@ -743,18 +725,23 @@ def _parse_svg_path_subpaths(
                 y += cur_y
             if not current_pts:
                 current_pts.append(_to_cad(cur_x, cur_y, mat))
-            current_pts.extend(
-                _sample_svg_arc(
-                    (cur_x, cur_y),
-                    (x, y),
-                    rx,
-                    ry,
-                    rot,
-                    bool(large_flag),
-                    bool(sweep_flag),
-                    mat,
+            chord = math.hypot(x - cur_x, y - cur_y)
+            if chord and direction and abs(rx) == abs(ry) and rx and bulges is not None:
+                # SVG expands undersized radii to fit the chord. Use the reciprocal
+                # for major arcs to avoid loss of precision near a full turn.
+                ratio = min(1.0, (chord / 2) / abs(rx))
+                minor = 1.0 if ratio >= 1 - 1e-14 else ratio / (1 + math.sqrt(1 - ratio**2))
+                signed = direction if sweep_flag else -direction
+                bulges[len(subpaths), len(current_pts) - 1] = (
+                    signed / minor if large_flag else signed * minor
                 )
-            )
+                current_pts.append(_to_cad(x, y, mat))
+            elif chord:
+                current_pts.extend(
+                    _sample_svg_arc(
+                        (cur_x, cur_y), (x, y), rx, ry, rot, bool(large_flag), bool(sweep_flag), mat
+                    )
+                )
             cur_x, cur_y = x, y
             last_ctrl = None
             last_cmd = cmd
@@ -765,57 +752,31 @@ def _parse_svg_path_subpaths(
     return subpaths
 
 
-def _circular_path(d: str, mat: _Matrix2D) -> list[tuple[float, float, float]] | None:
-    """Preserve absolute circular arcs in M/L/A paths under similarity transforms."""
-    if "A" not in d:
-        return None
-    a, b, c, f, _, _ = mat
-    scale = math.hypot(a, b)
-    if (
-        not math.isclose(scale, math.hypot(c, f), rel_tol=1e-12)
-        or abs(a * c + b * f) > scale**2 * 1e-12
-    ):
-        return None
-    tokens = d.replace(",", " ").split()
-    closed = tokens[-1] in ("Z", "z")
-    if closed:
-        tokens.pop()
-    if len(tokens) < 11 or tokens[0] != "M":
-        return None
-    try:
-        points = [(*_to_cad(float(tokens[1]), float(tokens[2]), mat), 0.0)]
-        i = 3
-        while i < len(tokens):
-            cmd = tokens[i]
-            if cmd not in ("A", "L"):
-                return None
-            end = i + (8 if cmd == "A" else 3)
-            x, y = _to_cad(float(tokens[end - 2]), float(tokens[end - 1]), mat)
-            u, v, _ = points[-1]
-            if cmd == "A":
-                rx, ry, _, large, sweep = map(float, tokens[i + 1 : i + 6])
-                if (
-                    rx != ry
-                    or not math.isfinite(rx)
-                    or rx <= 0
-                    or large not in (0, 1)
-                    or sweep not in (0, 1)
-                ):
-                    return None
-                ratio = math.dist((x, y), (u, v)) / (2 * scale * rx)
-                if not 0 < ratio <= 1 + 1e-10:
-                    return None
-                angle = math.asin(1.0 if ratio > 1 - 1e-13 else ratio)
-                bulge = math.tan((math.pi - angle if large else angle) / 2)
-                points[-1] = (u, v, bulge if bool(sweep) == (a * f - b * c < 0) else -bulge)
-            if (x, y) != (u, v):
-                points.append((x, y, 0.0))
-            i = end
-        if closed and points[0][:2] == points[-1][:2]:
-            points.pop()
-        return points if len(points) >= 2 and i == len(tokens) else None
-    except (ValueError, IndexError, ZeroDivisionError):
-        return None
+def _circle_direction(mat: _Matrix2D) -> int:
+    """Sign of a clockwise SVG bulge after the CAD y flip, or zero for ellipses."""
+    a, b, c, d, _, _ = mat
+    sx, sy = math.hypot(a, b), math.hypot(c, d)
+    if not math.isclose(sx, sy, rel_tol=1e-12) or abs(a * c + b * d) > 1e-12 * sx * sy:
+        return 0
+    return 1 if a * d < b * c else -1
+
+
+def _round_rect(
+    x: float, y: float, w: float, h: float, r: float, mat: _Matrix2D, direction: int
+) -> list[tuple[float, float, float]]:
+    bulge = direction * math.tan(math.pi / 8)
+    # Omit zero-length tangents on slots and squares with fully rounded corners.
+    corners = [
+        (w - r, 0, bulge),
+        (w, r, 0 if h > 2 * r else None),
+        (w, h - r, bulge),
+        (w - r, h, 0 if w > 2 * r else None),
+        (r, h, bulge),
+        (0, h - r, 0 if h > 2 * r else None),
+        (0, r, bulge),
+        (r, 0, 0 if w > 2 * r else None),
+    ]
+    return [(*_to_cad(x + u, y + v, mat), b) for u, v, b in corners if b is not None]
 
 
 def _walk_svg(
@@ -825,6 +786,7 @@ def _walk_svg(
     ids: dict[str, ET.Element],
     visits: Iterator[int],
     stack: tuple[str, ...] = (),
+    inherited: dict[str, str] | None = None,
 ) -> int:
     """Recursively traverse SVG elements while accumulating group/element transforms."""
     index = next(visits)
@@ -840,9 +802,15 @@ def _walk_svg(
     def prop(name: str) -> str:
         return style.get(name, elem.get(name, "")).strip().lower()
 
+    paint = dict(inherited or {})
+    for key in ("fill", "stroke", "fill-opacity", "stroke-opacity"):
+        value = prop(key)
+        if value and value not in ("inherit", "unset"):
+            paint[key] = value
+
     def unpainted(channel: str) -> bool:
-        return prop(channel) in {"none", "transparent"} or bool(
-            re.fullmatch(r"0+(?:\.0*)?%?|\.0+%?", prop(channel + "-opacity"))
+        return paint.get(channel) in {"none", "transparent"} or bool(
+            re.fullmatch(r"0+(?:\.0*)?%?|\.0+%?", paint.get(channel + "-opacity", ""))
         )
 
     if (
@@ -918,7 +886,7 @@ def _walk_svg(
                     ErrorCode.CONVERSION_FAILED, "SVG 符号缺少明确的宽高，请先展开为路径。"
                 )
             offset = _mul_matrix(offset, _viewbox_matrix(original, width, height))
-        return _walk_svg(original, msp, offset, ids, visits, (*stack, ref))
+        return _walk_svg(original, msp, offset, ids, visits, (*stack, ref), paint)
     count = 0
 
     if tag == "line":
@@ -936,6 +904,11 @@ def _walk_svg(
         if w > 0.0 and h > 0.0:
             rx = min(w / 2, _parse_float(elem.get("rx", elem.get("ry"))))
             ry = min(h / 2, _parse_float(elem.get("ry", elem.get("rx"))))
+            if rx == ry and rx > 0 and (direction := _circle_direction(mat)):
+                msp.add_lwpolyline(
+                    _round_rect(x, y, w, h, rx, mat, direction), format="xyb", close=True
+                )
+                return 1
             if rx > 0 and ry > 0:
                 steps = _arc_steps(max(rx, ry), math.pi / 2, mat)
                 pts: list[tuple[float, float]] = []
@@ -968,13 +941,8 @@ def _walk_svg(
         cy = _parse_float(elem.attrib.get("cy"))
         r = _parse_float(elem.attrib.get("r"))
         if r > 0.0:
-            sx = math.hypot(mat[0], mat[1])
-            sy = math.hypot(mat[2], mat[3])
-            if (
-                math.isclose(sx, sy, rel_tol=1e-12)
-                and abs(mat[0] * mat[2] + mat[1] * mat[3]) <= 1e-12 * sx * sy
-            ):
-                msp.add_circle(_to_cad(cx, cy, mat), r * sx)
+            if _circle_direction(mat):
+                msp.add_circle(_to_cad(cx, cy, mat), r * math.hypot(mat[0], mat[1]))
             else:
                 steps = max(48, _arc_steps(r, math.tau, mat))
                 pts = [
@@ -1018,12 +986,13 @@ def _walk_svg(
             count += 1
     elif tag == "path":
         d = elem.attrib.get("d", "")
-        arcs = _circular_path(d, mat)
-        if arcs:
-            msp.add_lwpolyline(arcs, format="xyb", close=d.rstrip().endswith(("Z", "z")))
-            return 1
-        for sub_pts, closed in _parse_svg_path_subpaths(d, mat):
-            msp.add_lwpolyline(sub_pts, close=closed)
+        bulges: dict[tuple[int, int], float] = {}
+        for i, (sub_pts, closed) in enumerate(_parse_svg_path_subpaths(d, mat, bulges=bulges)):
+            if bulges:
+                vertices = [(*point, bulges.get((i, k), 0.0)) for k, point in enumerate(sub_pts)]
+                msp.add_lwpolyline(vertices, format="xyb", close=closed)
+            else:
+                msp.add_lwpolyline(sub_pts, close=closed)
             count += 1
     elif tag == "text":
         text_content = "".join(elem.itertext()).strip()
@@ -1039,7 +1008,7 @@ def _walk_svg(
             count += 1
 
     for child in elem:
-        count += _walk_svg(child, msp, mat, ids, visits, stack)
+        count += _walk_svg(child, msp, mat, ids, visits, stack, paint)
     return count
 
 
@@ -1160,13 +1129,28 @@ class DxfWriteConverter(BaseConverter):
         return Artifact.file(self.target, out_path)
 
 
+def _append_svg_arc(
+    path: list[str], end: tuple[str, str], radius: float, large: bool, sweep: bool, semicircle: bool
+) -> None:
+    if semicircle:
+        # A tiny mismatch between diameter and serialized chord shifts the
+        # reconstructed centre by the square root of the rounding error.
+        radius = math.hypot(float(end[0]) - float(path[-2]), float(end[1]) - float(path[-1])) / 2
+    r = repr(float(radius))
+    path.extend(["A", r, r, "0", str(int(large)), str(int(sweep)), *end])
+
+
 def _profile_svg(doc: Any) -> str | None:
     """Keep simple line and circle geometry exact, without the renderer's page or background."""
     msp = doc.modelspace()
     if not len(msp):
         return None
     for e in msp:
-        if e.dxftype() not in {"LINE", "CIRCLE", "LWPOLYLINE"} or e.dxf.extrusion != (0, 0, 1):
+        if e.dxftype() not in {"LINE", "CIRCLE", "ARC", "LWPOLYLINE"} or e.dxf.extrusion != (
+            0,
+            0,
+            1,
+        ):
             return None
         if e.dxftype() == "LWPOLYLINE" and e.has_width:
             return None
@@ -1207,13 +1191,28 @@ def _profile_svg(doc: Any) -> str | None:
     )
 
     def project(x: float, y: float) -> tuple[str, str]:
-        return f"{(x - box.extmin.x) * scale:.15g}", f"{(box.extmax.y - y) * scale:.15g}"
+        return repr(float((x - box.extmin.x) * scale)), repr(float((box.extmax.y - y) * scale))
 
     for e in msp:
         if e.dxftype() == "LINE":
             x1, y1 = project(e.dxf.start.x, e.dxf.start.y)
             x2, y2 = project(e.dxf.end.x, e.dxf.end.y)
             ET.SubElement(root, "line", x1=x1, y1=y1, x2=x2, y2=y2)
+        elif e.dxftype() == "ARC":
+            span = importlib.import_module("ezdxf.math").arc_angle_span_deg(
+                e.dxf.start_angle, e.dxf.end_angle
+            )
+            if not span:
+                continue
+            radius = e.dxf.radius * scale
+            if span == 360:
+                cx, cy = project(e.dxf.center.x, e.dxf.center.y)
+                ET.SubElement(root, "circle", cx=cx, cy=cy, r=str(radius))
+            else:
+                start, end = e.start_point, e.end_point
+                path = ["M", *project(start.x, start.y)]
+                _append_svg_arc(path, project(end.x, end.y), radius, span > 180, False, span == 180)
+                ET.SubElement(root, "path", d=" ".join(path))
         elif e.dxftype() == "CIRCLE":
             cx, cy = project(e.dxf.center.x, e.dxf.center.y)
             ET.SubElement(root, "circle", cx=cx, cy=cy, r=f"{e.dxf.radius * scale:.15g}")
@@ -1229,17 +1228,8 @@ def _profile_svg(doc: Any) -> str | None:
                     path.extend(["L", *project(u, v)])
                 else:
                     radius = math.hypot(x - u, y - v) * (1 + bulge**2) / (4 * abs(bulge)) * scale
-                    r = f"{radius:.15g}"
-                    path.extend(
-                        [
-                            "A",
-                            r,
-                            r,
-                            "0",
-                            str(int(abs(bulge) > 1)),
-                            str(int(bulge < 0)),
-                            *project(u, v),
-                        ]
+                    _append_svg_arc(
+                        path, project(u, v), radius, abs(bulge) > 1, bulge < 0, abs(bulge) == 1
                     )
             if e.closed:
                 path.append("Z")
@@ -1254,6 +1244,8 @@ def _profile_svg(doc: Any) -> str | None:
 
 
 def _mm_scale(doc: Any) -> float:
+    if doc.units == 1:  # DXF inches. Avoid the rounded inverse in the unit table.
+        return 25.4
     return (
         float(importlib.import_module("ezdxf.units").conversion_factor(doc.units, 4))
         if doc.units

@@ -550,8 +550,12 @@ def test_svg_to_dxf_path_arcs_curves_transforms_text_and_skip_defs(tmp_path: Pat
     assert texts[0].dxf.text == "法兰孔 R20"
     assert texts[0].dxf.height == pytest.approx(12.0, abs=1e-6)  # 6 * scale(2)
 
-    # Arc path must be densely sampled (> 15 vertices) and closed
-    arc_pts = list(polylines[0].get_points())
+    # Measure the two native arcs after flattening at the drawing tolerance.
+    first, second, closing = polylines[0].virtual_entities()
+    assert [first.dxftype(), second.dxftype(), closing.dxftype()] == ["ARC", "ARC", "LINE"]
+    assert [first.dxf.radius, second.dxf.radius] == pytest.approx([40, 20])
+    assert [v[4] for v in polylines[0]] == pytest.approx([1, -1, 0])
+    arc_pts = [p for arc in (first, second) for p in arc.flattening(0.01)]
     assert polylines[0].closed is True
     assert len(arc_pts) >= 20
     # Smooth quadratic Q + T path must be sampled (> 15 vertices)

@@ -155,10 +155,17 @@ def test_precision_of_curved_cut_paths(tmp_path: Path) -> None:
         encoding="utf8",
     )
     arc, rectangle, cubic = ezdxf.readfile(convert(src, "dxf")).modelspace()
-    a = np.array(arc.get_points("xy"))
+    (semicircle,) = arc.virtual_entities()
+    assert semicircle.dxftype() == "ARC"
+    assert semicircle.dxf.radius == pytest.approx(100, abs=1e-9)
+    a = np.array([p.vec2 for p in semicircle.flattening(0.009)])
     mid = (a[1:] + a[:-1]) / 2
     assert np.linalg.norm(mid - [100, -100], axis=1).min() >= 99.99
-    assert rectangle.closed and len(rectangle) > 8
+    segments = list(rectangle.virtual_entities())
+    assert rectangle.closed and len(segments) == 8
+    corners = [e for e in segments if e.dxftype() == "ARC"]
+    assert [e.dxf.radius for e in corners] == pytest.approx([5] * 4)
+    assert sum(len(list(e.flattening(0.009))) for e in corners) > 8
     assert min(np.linalg.norm(np.array(rectangle.get_points("xy")) - [20, -20], axis=1)) > 2
     t = np.linspace(0, 1, len(cubic) * 2 - 1)[1::2]
     exact = np.column_stack((300 * t**2 - 200 * t**3, -300 * t * (1 - t)))
