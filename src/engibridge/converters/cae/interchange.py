@@ -115,6 +115,17 @@ class XdmfWriteConverter(BaseConverter):
     loss_note: ClassVar[str] = "保留网格与支持的节点、单元字段，集合及求解器元数据可能丢失。"
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
+        # meshio emits Mixed for repeated blocks, which its XDMF reader cannot
+        # decode for quadratic elements. Preserve row order in one uniform block.
+        mesh = src.payload
+        if mesh is not None and len(mesh.cells) > 1 and len({b.type for b in mesh.cells}) == 1:
+            merged = import_meshio().Mesh(
+                mesh.points,
+                mesh.cells_dict,
+                point_data=mesh.point_data,
+                cell_data={k: [import_numpy().concatenate(v)] for k, v in mesh.cell_data.items()},
+            )
+            src = Artifact.memory(self.source, merged)
         out = write_meshio_artifact(
             src,
             ctx,
@@ -123,7 +134,7 @@ class XdmfWriteConverter(BaseConverter):
             target_format=self.target,
             require_h5py=True,
         )
-        _verify_mesh(src.payload, out, ctx)
+        _verify_mesh(mesh, out, ctx)
         return out
 
 

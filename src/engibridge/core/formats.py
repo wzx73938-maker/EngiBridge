@@ -590,7 +590,7 @@ _SPECS: tuple[FormatSpec, ...] = (
         (".cgns",),
         Category.CAE,
         ("CFD 通用",),
-        "航空航天与通用 CFD 标准网格数据",
+        "非结构化多区域网格、线性和二次单元、节点场与单元场",
         sniff=_sniff_hdf5,
     ),
     FormatSpec(

@@ -13,7 +13,12 @@ from engibridge.core.errors import EngiBridgeError, ErrorCode
 
 def import_meshio() -> Any:
     try:
-        return importlib.import_module("meshio")
+        meshio = importlib.import_module("meshio")
+        # meshio 5.3 knows both VTK codes but omits their CellBlock dimensions.
+        dims = importlib.import_module("meshio._mesh").topological_dimension
+        for kind in ("wedge15", "pyramid13"):
+            dims.setdefault(kind, 3)
+        return meshio
     except ImportError as exc:
         raise EngiBridgeError(
             ErrorCode.ENGINE_MISSING,

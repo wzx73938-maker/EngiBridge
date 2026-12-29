@@ -1,10 +1,10 @@
 # EngiBridge
 
-**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.10　·　[AGPL-3.0-only](LICENSE)
+**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.11　·　[AGPL-3.0-only](LICENSE)
 
 同一个 STEP 零件，设计人员需要可编辑的实体，打印人员需要封闭的 STL，仿真人员需要填满内部的四面体网格。EngiBridge 可以从同一份源文件分别导出这三类结果，在转换前显示所用路径和可能损失的信息。文件在本机处理。
 
-[安装与运行](#安装与运行) · [第一次转换](#第一次转换) · [法兰实测](#同一份-step-的三种用途) · [复杂装配](#复杂装配怎么检查漏件) · [仿真数据回读](#仿真数据回读) · [格式清单](#转换能力) · [激光切割与刻绘](#图片转-dxf-和-svg) · [本地 API](#本地-api)
+[安装与运行](#安装与运行) · [第一次转换](#第一次转换) · [法兰实测](#同一份-step-的三种用途) · [复杂装配](#复杂装配怎么检查漏件) · [仿真数据回读](#仿真数据回读) · [CGNS 多区域](#cgns-多区域与高阶单元怎么转) · [格式清单](#转换能力) · [激光切割与刻绘](#图片转-dxf-和-svg) · [本地 API](#本地-api)
 
 ![同一个六孔法兰导出的高精度 STL、标准 STL 和四面体 VTU 剖视](docs/screens/v215-engineering.png)
 
@@ -94,9 +94,11 @@ uv run --no-sync python -m engibridge
 | --- | --- | --- |
 | [实体与两张独立薄片 STEP](docs/samples/mixed.step) | STEP → VTU，或 STEP → VOL → VTU | 实体体积 24 mm³，独立薄片面积分别为 12 和 2 mm²。模型沿 X 方向总长 16 mm。独立薄片保留三角形，实体外皮不会再算一层独立壳。 |
 | [六层复用与镜像 3MF](docs/samples/array.3mf) | 3MF → GLB → 3MF | 左右各 64 个实例，回到 3MF 后总长 384 mm、宽 4 mm、高 6 mm。若改用 STL，检查 1,536 个三角面和 6,144 mm³ 总体积。 |
+| [不同模型复用同一编号的 3MF](docs/samples/ordered.3mf) | 3MF → OBJ | 按 X 坐标排序应有 3 个实体，宽度依次为 7.000028、2.000008、2.000008 mm。样件有意保留了 1.000004 倍的 X 向缩放。 |
 
 - **实体和薄片混合建网**适用于 STEP、BREP、IGES。独立曲面代表面几何，壳厚、材料、接触及约束需要在求解器中定义。直接把 STL 转成网格格式通常只得到表面单元。
 - **3MF 跨模型引用**。程序按包内模型路径和对象编号查找零件，以主模型的摆放指令为准，避免子模型的独立摆放混入装配。若引用缺失、形成循环、变换奇异或模型长度单位不一致，转换会停止。原 CAD 的设计树和装配配合不会随网格恢复。
+- **微小缩放与远端实例**。长度换算分别作用于零件局部几何和摆放偏移，减少远端坐标对近端零件的影响。导出 3MF 时，名称以 `camera` 开头的实体节点会加上 `part_` 前缀，避免被导出器当作相机略过。
 - **怎么查位置偏差**。把[英寸装配测试件](docs/samples/rotated.3mf)转成 STL。两个实例先发生局部平移，再绕 Z 轴旋转 90° 并摆放。按毫米查看，包围盒下角应为 `(203.2, 50.8, -76.2)`，上角应为 `(558.8, 101.6, 76.2)`。只数零件无法发现整体错位。STL 本身不记录单位。
 
 ## 仿真数据回读
@@ -130,7 +132,36 @@ uv run --no-sync python -m engibridge
 
 Netgen 和 UGRID 写出后都会回读坐标、单元连接和编号。它们不会保留完整场数据、载荷、求解参数和材料名称。需要传递温度或应力时建议用 VTU。将几何转成网格后，还需在求解器里定义并核查边界条件。
 
-**CGNS 混合单元**。支持 HDF5 单区域网格，能按原始编号读取同一 `MIXED` 段内的三角形、四边形、四面体、金字塔、棱柱和六面体。写回时按连续的同类单元分段。传递压力、速度等数据时，先确认是节点场（`Vertex`）还是单元场（`CellCenter`），再检查每个分块的数值。仅支持完整排列的场。多区域、局部索引场、编号断档或重叠会被拒绝。可查看[混合单元及压力场测试](tests/unit/test_cgns_precision.py)。
+### CGNS 多区域与高阶单元怎么转
+
+用 [双区域冷却网格 cooling.cgns](docs/samples/cooling.cgns) 检查流体与固体的交界面。两个区域各有一个十节点四面体，共用面上的 6 对节点坐标重合，温度却不同。若按坐标合并，界面两侧的数据会混在一起。
+
+1. 将样件拖入工作台，选 **VTU**。结果应有 20 个节点和 2 个 `tetra10` 单元。保留点数据和单元数据中以 `EngiBridge:CGNS:v1:` 开头的分区标记。
+2. 将 VTU 再转成 **CGNS**，打开 `Cooling`，检查下表。坐标原点在两个区域各出现一次。温度属于节点，压力属于单元。
+3. 同一样件也可经 **VTK、Gmsh MSH 或 XDMF** 回转。外部工具重存时若移除两组标记，程序就无法还原分区。仅剩一组标记、编号越界或单元错误引用另一区域节点时，程序会停止并提示检查。
+
+| 回读项 | Fluid | Solid |
+| --- | ---: | ---: |
+| 节点数 / 体单元数 | 10 / 1 | 10 / 1 |
+| 区内连接编号 | 1 到 10 | 1 到 10 |
+| 原点 Temperature | 273.125 | 283.125 |
+| CellCenter Pressure | 100.125 | 101.125 |
+
+**支持的单元**包括下列 19 种，可分别存放或在 `MIXED` 段里交错排列。写出时按连续的同类单元分段。单元编号和局部节点次序决定中间节点落在哪条边、哪个面上，核查时应同时看几何和场值。
+
+| 类型 | 支持的节点数 |
+| --- | --- |
+| 点、线 | 点 1，线 2 / 3 |
+| 三角形、四边形 | 三角形 3 / 6，四边形 4 / 8 / 9 |
+| 四面体、金字塔 | 四面体 4 / 10，金字塔 5 / 13 / 14 |
+| 棱柱、六面体 | 棱柱 6 / 15 / 18，六面体 8 / 20 / 27 |
+
+- **选择中间格式**。常用二次单元优先用 VTU。14 节点金字塔没有直接对应的 VTU 类型，可选 Gmsh MSH。本机 Gmsh 5.0.0 原生 CGNS 读写器处理 13 节点金字塔时会报节点重排错误，此类单元建议在 EngiBridge 中通过 VTU 交换。XDMF 建议只用于同类高阶单元。UGRID 仅支持线性单元。
+- **分区和场**。支持一个 Base 下的非结构化区域和完整排列的 `Vertex`、`CellCenter` 场。某个区域缺少的场在中间网格中用 NaN 占位，回写时按标记移除。低维边界上的附加单元值写入 `EngiBridgeBoundaryData`，第三方软件可能不读取。边界条件、区域连接关系和求解器配置需重新设置。
+- **向量与张量**。每个分量单独写出，例如三分量速度写为 `VelocityX`、`VelocityY`、`VelocityZ`。EngiBridge 回读时根据附加标记恢复数组形状。第三方软件若清除标记，分量将作为独立标量读取。
+- **范围与兼容性**。不支持多 Base、结构化网格、局部索引场和任意多面体。写出 CGNS 时不压缩数据，以便未启用压缩过滤器的读取器打开。实测本机 Gmsh 直接打开多区域 CGNS 时会合并重合节点并跳过多区域节点场，检查两侧温度请使用 EngiBridge 回转的 VTU 或按区读取 CGNS。
+
+参见[多区域往返测试](tests/unit/test_cgns_zones.py)、[高阶节点顺序测试](tests/unit/test_cgns_elements.py)和 [CGNS 官方单元编号说明](https://cgns.org/standard/SIDS/convention.html)。
 
 **AVS-UCD 往返**会按单元类型转换局部节点顺序，按编号关联场值。遇到节点编号重复、场值缺行或分量数冲突会提示错误，避免把温度或应力分配给错误的节点或单元。
 
@@ -148,7 +179,7 @@ Netgen 和 UGRID 写出后都会回读坐标、单元连接和编号。它们不
 | --- | --- | --- | --- |
 | **3D CAD B-Rep** | 通过 Gmsh 的 OpenCASCADE 内核处理 `.step/.stp` ↔ `.iges/.igs` ↔ `.brep`（内部按毫米处理）。可从 `.fcstd` 提取内嵌实体。表面离散和内置四面体建网均可选三档精度 | `cadquery-ocp`（`--extra cad-ocp`） | `.sldprt/.sldasm/.slddrw`（SOLIDWORKS COM 直出 STL/STEP/IGES/X_T/DXF/PDF）、`.catpart/.catproduct`（CATIA V5 COM）、`.fcstd`（FreeCAD 参数化增强） |
 | **3D 表面网格** | `.stl`（Binary/ASCII 切换 + 顶点焊接）、`.obj`、`.ply`、`.off`、`.3mf`、`.glb`、`.gltf`、`.amf`（ISO/ASTM 52915） | — | — |
-| **CAE 仿真网格** | `.msh`（Gmsh 4.1 或 2.2，详见[标签与物理场](#仿真数据回读) / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（2D/3D `Elements_t` + `FlowSolution` 物理场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.vol`（Netgen）、`.ugrid`（AFLR ASCII 和 C 二进制）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
+| **CAE 仿真网格** | `.msh`（Gmsh 4.1 或 2.2，详见[标签与物理场](#仿真数据回读) / Fluent）、`.vtk`、`.vtu`、`.inp`、`.bdf/.nas`、`.cgns`（单 Base 多区域、19 种单元、节点与单元场）、`.med`、`.cdb`、`.su2`、`.xdmf/.xmf`（单网格）、`.mesh/.meshb`（Medit，输出 .mesh）、`.vol`（Netgen）、`.ugrid`（AFLR ASCII 和 C 二进制）、`.avs`（AVS-UCD）、`.dat`（Tecplot ASCII） | — | — |
 | **2D 工程图纸** | PNG / JPG / 单页 TIFF → DXF / SVG 轮廓、中心线与切缝补偿、`.dxf` ↔ `.svg`、`.dxf/.svg → .pdf/.png`、矢量 `.pdf → .dxf/.svg`（按纸面毫米提取路径） | — | `.dwg ↔ .dxf`（ODA File Converter） |
 | **文档与图片** | PDF ↔ DOCX，TXT ↔ DOCX，TXT ↔ PDF，PNG / JPG / TIFF 互转及与 PDF 互转 | — | 安装 Word 后优先使用原生 DOCX 导出 PDF |
 | **科学计算 / MATLAB** | `.mat`（v4~v7.2 含嵌套 struct/稀疏矩阵/复数 与 v7.3 HDF5）、`.csv`（GB18030/UTF-8 读取、UTF-8 BOM 输出、多表自动分目录）、`.tsv`、`.txt`/`.dat`（数值工程表）、`.xlsx`（支持多 Sheet）、`.json`、`.h5/.hdf5`、`.npy`、`.npz` | `.parquet`（`--extra parquet`） | — |

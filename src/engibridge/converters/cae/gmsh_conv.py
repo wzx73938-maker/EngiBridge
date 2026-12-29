@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from typing import Any, ClassVar
 
 from engibridge.converters.base import Artifact, BaseConverter, ConversionContext, Fidelity
@@ -39,6 +40,29 @@ _GMSH_CELL_DIM: dict[str, int] = {
     "pyramid13": 3,
     "pyramid14": 3,
 }
+
+
+def _align_wedge18(mesh: Any, *, writing: bool) -> None:
+    """Bridge Gmsh and VTK mid-edge and quad-center order where meshio omits it."""
+    if not any(b.type == "wedge18" for b in mesh.cells):
+        return
+    np = import_numpy()
+    order = np.array([0, 1, 2, 3, 4, 5, 6, 9, 7, 12, 14, 13, 8, 10, 11, 15, 17, 16])
+    if writing:
+        order = np.argsort(order)
+    # Probe the installed reader/writer independently to avoid a double permutation.
+    common = importlib.import_module("meshio.gmsh.common")
+    method = "_meshio_to_gmsh_order" if writing else "_gmsh_to_meshio_order"
+    convert = getattr(common, method, None)
+    ids = np.arange(18)
+    actual = convert("wedge18", ids[None, :])[0] if convert is not None else None
+    if np.array_equal(actual, order):
+        return
+    if not np.array_equal(actual, ids):
+        raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "无法确认 Gmsh 18 节点棱柱的节点顺序。")
+    for block in mesh.cells:
+        if block.type == "wedge18":
+            block.data = block.data[:, order]
 
 
 def _has_valid_gmsh_entities(mesh: Any) -> bool:
@@ -188,12 +212,14 @@ class GmshReadConverter(BaseConverter):
     loss_note: ClassVar[str] = ""
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
-        return read_meshio_artifact(
+        out = read_meshio_artifact(
             src,
             ctx,
             file_format="gmsh",
             source_format=self.source,
         )
+        _align_wedge18(out.payload, writing=False)
+        return out
 
 
 @register
@@ -221,6 +247,7 @@ class GmshWriteConverter(BaseConverter):
                 mesh.point_data.pop("gmsh:dim_tags", None)
             else:
                 _align_node_fields(mesh)
+            _align_wedge18(mesh, writing=True)
             prepared = Artifact.memory("@mesh", mesh)
         return write_meshio_artifact(
             prepared,

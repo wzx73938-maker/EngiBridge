@@ -120,6 +120,22 @@ def _assembly_instances(path: Path, scene: Any, ctx: ConversionContext) -> Any:
     return corrected
 
 
+def _scale_units(scene: Any, scale: float) -> None:
+    """Do not bake a distant instance's translation into every copy's vertices."""
+    import numpy as np
+
+    with np.errstate(over="raise", invalid="raise"):
+        for mesh in scene.geometry.values():
+            mesh.apply_scale(scale)
+        edges = scene.graph.to_edgelist()
+        scene.graph.clear()
+        for parent, child, data in edges:
+            matrix = np.array(data["matrix"], dtype=float)
+            matrix[:3, 3] *= scale
+            data["matrix"] = matrix
+            scene.graph.update(frame_from=parent, frame_to=child, **data)
+
+
 @register
 class ThreeMfReadConverter(BaseConverter):
     id: ClassVar[str] = "mesh.threemf_read"
@@ -132,17 +148,6 @@ class ThreeMfReadConverter(BaseConverter):
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
         loaded = load_trimesh_artifact(src, ctx, file_type="3mf", source_format=self.source)
         scene = loaded.payload
-        if src.path is not None:
-            try:
-                scene = _assembly_instances(src.path, scene, ctx)
-            except EngiBridgeError:
-                raise
-            except Exception as exc:
-                raise EngiBridgeError(
-                    ErrorCode.CONVERSION_FAILED,
-                    "3MF 装配引用缺失、变换无效或实例过多，已停止以避免漏件。",
-                    details=str(exc),
-                ) from exc
         unit = str(scene.metadata.get("units", "millimeter")).strip().lower()
         scale = {
             "micron": 0.001,
@@ -155,12 +160,50 @@ class ThreeMfReadConverter(BaseConverter):
         }.get(unit)
         if scale is None:
             raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, f"不支持的 3MF 长度单位：{unit}。")
-        if scale != 1.0:
-            # Scale geometry and instance translations together.
-            scene = scene.scaled(scale)
+        if src.path is not None:
+            try:
+                scene = _assembly_instances(src.path, scene, ctx)
+                if scale != 1.0:
+                    _scale_units(scene, scale)
+            except EngiBridgeError:
+                raise
+            except Exception as exc:
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    "3MF 装配引用缺失、变换无效或实例过多，已停止以避免漏件。",
+                    details=str(exc),
+                ) from exc
+        # Small intentional scale and shear must not be projected onto a rotation.
+        scene.graph.repair_rigid = None
         scene.units = "mm"
         scene.metadata["units"] = "mm"
         return Artifact.memory("@trimesh", scene, source_format=self.source, source_unit=unit)
+
+
+def _preserve_camera_parts(src: Artifact) -> Artifact:
+    """Trimesh skips nodes named camera* even when they contain actual parts."""
+    scene = src.payload
+    graph = getattr(scene, "graph", None)
+    if graph is None:
+        return src
+    import trimesh
+
+    reserved = set(graph.nodes)
+    rename = {}
+    for node in graph.nodes:
+        if node == graph.base_frame or not str(node).startswith("camera"):
+            continue
+        if node in graph.nodes_geometry or graph.transforms.children.get(node):
+            alias = trimesh.util.unique_name(f"part_{node}", reserved)
+            rename[node] = alias
+            reserved.add(alias)
+    if not rename:
+        return src
+    result = trimesh.Scene(base_frame=graph.base_frame, metadata=scene.metadata.copy())
+    result.geometry.update(scene.geometry)
+    for a, b, data in graph.to_edgelist():
+        result.graph.update(frame_from=rename.get(a, a), frame_to=rename.get(b, b), **data)
+    return Artifact.memory("@trimesh", result)
 
 
 @register
@@ -174,7 +217,7 @@ class ThreeMfWriteConverter(BaseConverter):
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
         return export_trimesh_artifact(
-            src,
+            _preserve_camera_parts(src),
             ctx,
             file_type="3mf",
             suffix=".3mf",

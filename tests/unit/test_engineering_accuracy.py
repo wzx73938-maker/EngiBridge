@@ -251,11 +251,13 @@ def test_cgns_field_order_follows_element_range(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("fmt", ["su2", "cgns"])
 def test_mixed_unsupported_cell_never_disappears(tmp_path: Path, fmt: str) -> None:
+    # CGNS supports quadratic faces now, so exercise a cubic face there.
+    kind, width = ("triangle10", 10) if fmt == "cgns" else ("triangle6", 6)
     m = meshio.Mesh(
-        np.zeros((6, 3)),
-        [("tetra", np.array([[0, 1, 2, 3]])), ("triangle6", np.arange(6)[None, :])],
+        np.zeros((width, 3)),
+        [("tetra", np.array([[0, 1, 2, 3]])), (kind, np.arange(width)[None, :])],
     )
-    with pytest.raises(EngiBridgeError, match="triangle6"):
+    with pytest.raises(EngiBridgeError, match=kind):
         hop(f"cae.{fmt}_write", Artifact.memory("@mesh", m), tmp_path)
 
 
