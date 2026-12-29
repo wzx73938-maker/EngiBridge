@@ -7,6 +7,7 @@ import importlib
 from typing import Any
 
 from engibridge.converters.base import Artifact, ConversionContext
+from engibridge.converters.cae.vtu_sets import MARKER, decode_sets, encode_sets
 from engibridge.core.errors import EngiBridgeError, ErrorCode
 
 
@@ -166,6 +167,11 @@ def read_meshio_artifact(
 
     try:
         mesh = meshio.read(str(src.path), file_format=file_format)
+        if file_format == "vtu":
+            with src.path.open("rb") as stream:
+                stream.seek(-len(MARKER), 2)
+                if stream.read() == MARKER:
+                    decode_sets(mesh)
     except EngiBridgeError:
         raise
     except (Exception, SystemExit) as exc:
@@ -228,12 +234,18 @@ def write_meshio_artifact(
 
     try:
         mesh_copy = clone_mesh_shallow(mesh)
+        has_sets = file_format == "vtu" and bool(mesh_copy.point_sets or mesh_copy.cell_sets)
+        if has_sets:
+            encode_sets(mesh_copy)
         if file_format == "vtu":
             for attr in ("point_data", "cell_data", "point_sets", "cell_sets"):
                 fields = getattr(mesh_copy, attr)
                 setattr(mesh_copy, attr, {_vtu_name(k): v for k, v in fields.items()})
         kwargs = {"data_format": "XML"} if file_format == "xdmf" else {}
         meshio.write(str(out_path), mesh_copy, file_format=file_format, **kwargs)
+        if has_sets:
+            with out_path.open("ab") as stream:
+                stream.write(MARKER)
     except Exception as first_exc:
         if not allow_stripped_fallback:
             raise EngiBridgeError(

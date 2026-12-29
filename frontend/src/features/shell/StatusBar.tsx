@@ -19,7 +19,7 @@ export type StatusBarProps = {
 export function StatusBar({
   engines: propEngines,
   scanning: propScanning,
-  version = '2.1.7',
+  version = '2.1.8',
   onOpenEngines,
 }: StatusBarProps) {
   const { t } = useI18n();

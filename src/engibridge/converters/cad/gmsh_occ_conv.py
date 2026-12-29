@@ -172,7 +172,7 @@ def _sew_surface_components_to_volumes(gmsh: Any) -> list[tuple[int, int]]:
     edge_to_surfs: dict[int, list[int]] = {}
     surf_edges: dict[int, list[int]] = {}
     for _, s_tag in surfs:
-        boundary = gmsh.model.getBoundary([(2, s_tag)], oriented=False)
+        boundary = gmsh.model.getBoundary([(2, s_tag)], combined=False, oriented=False)
         edges = [abs(int(etag)) for dim, etag in boundary if dim == 1]
         surf_edges[s_tag] = edges
         for etag in edges:
@@ -194,6 +194,10 @@ def _sew_surface_components_to_volumes(gmsh: Any) -> list[tuple[int, int]]:
                     if nb not in visited:
                         visited.add(nb)
                         queue.append(nb)
+        # OCC accepts open sheets as volumes. Require each edge twice,
+        # including the two uses of a seam on a periodic surface.
+        if any(len(edge_to_surfs[edge]) != 2 for tag in comp for edge in surf_edges[tag]):
+            continue
         with suppress(Exception):
             sl = gmsh.model.occ.addSurfaceLoop(comp)
             gmsh.model.occ.addVolume([sl])

@@ -1140,30 +1140,49 @@ def _append_svg_arc(
     path.extend(["A", r, r, "0", str(int(large)), str(int(sweep)), *end])
 
 
+def _profile_vertices(entity: Any, sign: int) -> list[tuple[float, float, float]]:
+    """Map 2D POLYLINE and LWPOLYLINE vertices from the entity plane to XY."""
+    if entity.dxftype() == "POLYLINE":
+        return [
+            (sign * v.dxf.location.x, v.dxf.location.y, sign * v.dxf.bulge) for v in entity.vertices
+        ]
+    return [(sign * x, y, sign * bulge) for x, y, bulge in entity.get_points("xyb")]
+
+
 def _profile_svg(doc: Any) -> str | None:
     """Keep simple line and circle geometry exact, without the renderer's page or background."""
     msp = doc.modelspace()
     if not len(msp):
         return None
     for e in msp:
-        if e.dxftype() not in {"LINE", "CIRCLE", "ARC", "LWPOLYLINE"} or e.dxf.extrusion != (
-            0,
-            0,
-            1,
+        kind = e.dxftype()
+        if kind not in {"LINE", "CIRCLE", "ARC", "LWPOLYLINE", "POLYLINE"}:
+            return None
+        if e.dxf.extrusion not in ((0, 0, 1), (0, 0, -1)):
+            return None
+        if kind == "POLYLINE" and (
+            not e.is_2d_polyline
+            or e.dxf.flags & (e.CURVE_FIT_VERTICES_ADDED | e.SPLINE_FIT_VERTICES_ADDED)
         ):
             return None
-        if e.dxftype() == "LWPOLYLINE" and e.has_width:
+        if kind in ("LWPOLYLINE", "POLYLINE") and (e.has_width or len(e) < 2):
             return None
-        layer = doc.layers.get(e.dxf.layer)
         if (
             e.dxf.invisible
             or e.dxf.hasattr("true_color")
             or e.dxf.color not in (7, 256)
-            or layer.is_off()
+            or e.dxf.linetype not in ("BYLAYER", "CONTINUOUS")
+        ):
+            return None
+        # Minimal DXF exports may reference a layer without a table entry.
+        if e.dxf.layer not in doc.layers:
+            continue
+        layer = doc.layers.get(e.dxf.layer)
+        if (
+            layer.is_off()
             or layer.is_frozen()
             or layer.color != 7
             or layer.dxf.hasattr("true_color")
-            or e.dxf.linetype not in ("BYLAYER", "CONTINUOUS")
             or layer.dxf.linetype.upper() != "CONTINUOUS"
         ):
             return None
@@ -1194,6 +1213,9 @@ def _profile_svg(doc: Any) -> str | None:
         return repr(float((x - box.extmin.x) * scale)), repr(float((box.extmax.y - y) * scale))
 
     for e in msp:
+        # A -Z extrusion reverses the local X axis and sweep. LINE coordinates
+        # and the ARC start/end properties are already in world coordinates.
+        sign = -1 if e.dxf.extrusion.z < 0 else 1
         if e.dxftype() == "LINE":
             x1, y1 = project(e.dxf.start.x, e.dxf.start.y)
             x2, y2 = project(e.dxf.end.x, e.dxf.end.y)
@@ -1206,22 +1228,24 @@ def _profile_svg(doc: Any) -> str | None:
                 continue
             radius = e.dxf.radius * scale
             if span == 360:
-                cx, cy = project(e.dxf.center.x, e.dxf.center.y)
+                cx, cy = project(sign * e.dxf.center.x, e.dxf.center.y)
                 ET.SubElement(root, "circle", cx=cx, cy=cy, r=str(radius))
             else:
                 start, end = e.start_point, e.end_point
                 path = ["M", *project(start.x, start.y)]
-                _append_svg_arc(path, project(end.x, end.y), radius, span > 180, False, span == 180)
+                _append_svg_arc(
+                    path, project(end.x, end.y), radius, span > 180, sign < 0, span == 180
+                )
                 ET.SubElement(root, "path", d=" ".join(path))
         elif e.dxftype() == "CIRCLE":
-            cx, cy = project(e.dxf.center.x, e.dxf.center.y)
+            cx, cy = project(sign * e.dxf.center.x, e.dxf.center.y)
             ET.SubElement(root, "circle", cx=cx, cy=cy, r=f"{e.dxf.radius * scale:.15g}")
         elif e.has_arc:
-            vertices = e.get_points("xyb")
+            vertices = _profile_vertices(e, sign)
             path = ["M", *project(*vertices[0][:2])]
             for i, (x, y, bulge) in enumerate(vertices):
                 closing = i == len(vertices) - 1
-                if closing and (not e.closed or not bulge):
+                if closing and (not e.is_closed or not bulge):
                     break
                 u, v, _ = vertices[(i + 1) % len(vertices)]
                 if not bulge:
@@ -1231,14 +1255,14 @@ def _profile_svg(doc: Any) -> str | None:
                     _append_svg_arc(
                         path, project(u, v), radius, abs(bulge) > 1, bulge < 0, abs(bulge) == 1
                     )
-            if e.closed:
+            if e.is_closed:
                 path.append("Z")
             ET.SubElement(root, "path", d=" ".join(path))
         else:
             ET.SubElement(
                 root,
-                "polygon" if e.closed else "polyline",
-                points=" ".join(",".join(project(x, y)) for x, y in e.get_points("xy")),
+                "polygon" if e.is_closed else "polyline",
+                points=" ".join(",".join(project(x, y)) for x, y, _ in _profile_vertices(e, sign)),
             )
     return ET.tostring(root, encoding="unicode")
 

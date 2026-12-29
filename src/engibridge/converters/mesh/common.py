@@ -47,7 +47,7 @@ def validate_geometry(obj: Any) -> None:
 
 
 def _check_float32(mesh: Any, fmt: str) -> None:
-    """Never serialize triangles that collapse when rounded to float32."""
+    """Reject triangles that collapse or flip when rounded to float32."""
     np = importlib.import_module("numpy")
     for part in mesh.geometry.values() if hasattr(mesh, "geometry") else (mesh,):
         if np.abs(part.vertices).max(initial=0) > np.finfo(np.float32).max:
@@ -58,14 +58,15 @@ def _check_float32(mesh: Any, fmt: str) -> None:
             pts = vertices[faces[start : start + 65536]]
             rounded = pts.astype(np.float32).astype(np.float64)
             edges = rounded[:, 1:] - rounded[:, :1]
-            collapsed = ~np.any(np.cross(edges[:, 0], edges[:, 1]), axis=1)
-            if collapsed.any():
-                original = pts[collapsed, 1:] - pts[collapsed, :1]
-                if np.any(np.cross(original[:, 0], original[:, 1])):
-                    raise EngiBridgeError(
-                        ErrorCode.CONVERSION_FAILED,
-                        f"{fmt.upper()} 单精度会使面片退化，请移近原点或改用 ASCII STL、OBJ。",
-                    )
+            normals = np.cross(edges[:, 0], edges[:, 1])
+            original = pts[:, 1:] - pts[:, :1]
+            before = np.cross(original[:, 0], original[:, 1])
+            # Only reject faces that originally had a defined normal.
+            if np.any(np.any(before != 0, axis=1) & ((before * normals).sum(axis=1) <= 0)):
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    f"{fmt.upper()} 单精度会使面片退化或翻转，请移近原点或改用 ASCII STL、OBJ。",
+                )
 
 
 def as_single_trimesh(
@@ -157,6 +158,20 @@ def as_single_trimesh(
     return mesh
 
 
+def _load_stl(path: Path, trimesh: Any) -> Any:
+    """Disable tolerance welding even inside multi-solid ASCII STL files."""
+    with path.open("rb") as stream:
+        data = trimesh.exchange.stl.load_stl(stream)
+    if "geometry" in data:
+        return trimesh.Scene(
+            {
+                name: trimesh.Trimesh(**part, process=False)
+                for name, part in data["geometry"].items()
+            }
+        )
+    return trimesh.Trimesh(**data, process=False)
+
+
 def load_trimesh_artifact(
     src: Artifact,
     ctx: ConversionContext,
@@ -181,7 +196,10 @@ def load_trimesh_artifact(
         )
 
     try:
-        loaded = trimesh.load(str(src.path), file_type=file_type, process=False)
+        if file_type == "stl":
+            loaded = _load_stl(src.path, trimesh)
+        else:
+            loaded = trimesh.load(str(src.path), file_type=file_type, process=False)
     except EngiBridgeError:
         raise
     except Exception as exc:
@@ -201,15 +219,16 @@ def load_trimesh_artifact(
         )
 
     validate_geometry(loaded)
-    # Triangle-soup formats (e.g. STL) duplicate every vertex per face; welding
-    # identical coordinates restores watertightness and slashes downstream size.
-    if (
-        weld_vertices
-        and isinstance(loaded, trimesh.Trimesh)
-        and len(loaded.vertices) > 0
-        and hasattr(loaded, "merge_vertices")
-    ):
-        loaded.merge_vertices()
+    if weld_vertices:
+        # Weld exact duplicates within each solid. Quantizing to a fixed grid
+        # merges thin walls and can overflow for large world coordinates.
+        np = importlib.import_module("numpy")
+        parts = loaded.geometry.values() if isinstance(loaded, trimesh.Scene) else (loaded,)
+        for part in parts:
+            _, keep, inverse = np.unique(
+                np.asarray(part.vertices), axis=0, return_index=True, return_inverse=True
+            )
+            part.update_vertices(mask=keep, inverse=inverse.reshape(-1))
 
     ctx.report(1.0, "三维网格读取完成")
     return Artifact.memory("@trimesh", loaded, source_format=source_format)

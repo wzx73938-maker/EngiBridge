@@ -119,11 +119,14 @@ class ShapeTessellateConverter(BaseConverter):
         unique, inverse = np.unique(
             np.asarray(vertices, dtype=np.float64), axis=0, return_inverse=True
         )
-        mesh = trimesh.Trimesh(
-            vertices=unique,
-            faces=inverse.ravel()[np.asarray(faces, dtype=np.int64)],
-            process=False,
-        )
+        indices = inverse.ravel()[np.asarray(faces, dtype=np.int64)]
+        # At a pole, distinct parametric nodes can collapse to a single position.
+        # Drop only repeated-index triangles, never thin but distinct features.
+        a, b, c = indices.T
+        valid = (a != b) & (b != c) & (a != c)
+        if not valid.any():
+            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "实体三角面片全部退化。")
+        mesh = trimesh.Trimesh(vertices=unique, faces=indices[valid], process=False)
         ctx.report(1.0, "曲面离散完成")
         return Artifact.memory(
             self.target,
@@ -225,16 +228,24 @@ class _GmshVolumeMeshBase(BaseConverter):
                 details=str(exc),
             ) from exc
 
-        vol_cells = [c for c in mesh.cells if c.type in _VOLUME_CELL_TYPES and len(c.data) > 0]
-        surf_cells = [c for c in mesh.cells if c.type in _SURFACE_CELL_TYPES and len(c.data) > 0]
-        selected_cells = vol_cells or surf_cells or [c for c in mesh.cells if len(c.data) > 0]
-        if len(mesh.points) == 0 or not selected_cells:
+        nonempty = [i for i, block in enumerate(mesh.cells) if len(block.data)]
+        volumes = [i for i in nonempty if mesh.cells[i].type in _VOLUME_CELL_TYPES]
+        surfaces = [i for i in nonempty if mesh.cells[i].type in _SURFACE_CELL_TYPES]
+        selected = volumes or surfaces or nonempty
+        if len(mesh.points) == 0 or not selected:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED,
                 "Gmsh 生成的网格不包含有效节点或单元。",
             )
 
-        clean_mesh = meshio.Mesh(points=mesh.points, cells=selected_cells)
+        # Select fields by the same block indices to retain each body's entity ID.
+        clean_mesh = meshio.Mesh(
+            points=mesh.points,
+            cells=[mesh.cells[i] for i in selected],
+            cell_data={
+                name: [blocks[i] for i in selected] for name, blocks in mesh.cell_data.items()
+            },
+        )
         ctx.report(1.0, "仿真网格划分完成")
         return Artifact.memory(self.target, clean_mesh, source_format=self.source)
 
