@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, ClassVar
 
 from engibridge.converters.base import Artifact, BaseConverter, ConversionContext, Fidelity
 from engibridge.converters.cae.cgns_elements import CGNS_TYPE_TO_MESHIO, from_cgns
+from engibridge.converters.cae.cgns_fields import read_fields
+from engibridge.converters.cae.cgns_structured import structured_cells, structured_shape
 from engibridge.converters.cae.cgns_writer import write_cgns
-from engibridge.converters.cae.cgns_zones import combine_zones
+from engibridge.converters.cae.cgns_zones import ZoneInfo, combine_zones
 from engibridge.converters.cae.common import (
     import_h5py,
     import_meshio,
@@ -102,152 +103,40 @@ def _sections(zone_group: Any) -> list[tuple[str, Any]]:
     return cells
 
 
-def _solution_groups(zone_group: Any) -> Any:
+def _read_zone(zone: Any) -> tuple[Any, tuple[int, ...], int]:
     np = import_numpy()
-    h5py = import_h5py()
-    for key in zone_group:
-        grp = zone_group[key]
-        if not isinstance(grp, h5py.Group):
-            continue
-        if "ElementRange" in grp or key == "GridCoordinates":
-            continue
-        # Detect CGNS FlowSolution_t group via GridLocation or numeric field children
-        label = grp.attrs.get("label", b"")
-        if isinstance(label, bytes):
-            label = label.decode("ascii").strip("\x00 ")
-        if label and label != "FlowSolution_t":
-            continue
-        is_solution = (
-            label == "FlowSolution_t" or key.startswith("FlowSolution") or "GridLocation" in grp
+    shape: tuple[int, ...] = ()
+    if "ZoneType" in zone:
+        raw = np.asarray(zone["ZoneType"][" data"][()])
+        buf = raw.astype("i1") if raw.dtype.kind in "iu" else raw.astype("S")
+        kind = buf.tobytes().strip(b"\0 ")
+        if kind == b"Structured":
+            shape = structured_shape(zone)
+        elif kind != b"Unstructured":
+            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "无法识别 CGNS 区域类型。")
+    coords = zone["GridCoordinates"]
+    arrays: list[Any] = []
+    for i, axis in enumerate("XYZ"):
+        name = "Coordinate" + axis
+        if name in coords:
+            arr = np.asarray(coords[name][" data"][()], dtype=np.float64)
+            if len(arrays) != i or (not shape and arr.ndim != 1):
+                raise ValueError("Invalid Cartesian coordinate axes")
+            arrays.append(arr.ravel())
+    if not arrays:
+        raise ValueError("Missing Cartesian coordinates")
+    physical = len(arrays)
+    points = np.column_stack([*arrays, *[np.zeros_like(arrays[0])] * (3 - physical)])
+    if shape and any("ElementConnectivity" in g for g in zone.values() if hasattr(g, "keys")):
+        raise EngiBridgeError(
+            ErrorCode.CONVERSION_FAILED, "结构化区域含额外显式单元，请分开导出，避免漏掉边界。"
         )
-        if is_solution and ("PointList" in grp or "PointRange" in grp):
-            raise EngiBridgeError(
-                ErrorCode.CONVERSION_FAILED,
-                "CGNS 含局部或重排的物理场，请先导出按完整网格编号排列的场。",
-            )
-        loc_str = "Vertex"
-        if "GridLocation" in grp and " data" in grp["GridLocation"]:
-            raw_loc = np.asarray(grp["GridLocation"][" data"][()])
-            if raw_loc.dtype.kind == "O":
-                raw_loc = raw_loc.astype("S")
-            if raw_loc.dtype.kind in "iu":
-                raw_loc = raw_loc.astype(np.uint8)
-            loc_str = raw_loc.tobytes().decode("ascii").strip("\x00 ")
-        elif "cell" in key.lower():
-            loc_str = "CellCenter"
-
-        yield grp, loc_str, is_solution
-
-
-def _field_arrays(group: Any) -> dict[str, Any]:
-    np = import_numpy()
-    h5py = import_h5py()
-    fields = {
-        key: np.asarray(node[" data"][()])
-        for key, node in group.items()
-        if isinstance(node, h5py.Group)
-        and key != "GridLocation"
-        and " data" in node
-        and node.attrs.get("label", b"DataArray_t") in ("DataArray_t", b"DataArray_t")
-    }
-    prefix = "EngiBridge:components:"
-    for tag, value in group.attrs.items():
-        if tag.startswith(prefix):
-            name = tag[len(prefix) :]
-            keys, shape = json.loads(value)
-            if name in fields or not keys or any(not isinstance(n, int) or n < 1 for n in shape):
-                raise ValueError("Invalid CGNS component metadata")
-            columns = [fields.pop(key) for key in keys]
-            data = np.column_stack(columns)
-            fields[name] = data.reshape(len(data), *shape)
-    return fields
-
-
-def _fields(
-    zone_group: Any, points: Any, cells: Any, active: Any
-) -> tuple[dict[str, Any], dict[str, list[Any]]]:
-    np = import_numpy()
-    n_pts = int(points.shape[0])
-    block_lengths = [int(arr.shape[0]) for _, arr in cells]
-    total_cells = sum(block_lengths)
-    point_data: dict[str, Any] = {}
-    cell_data: dict[str, list[Any]] = {}
-
-    boundary = (
-        _field_arrays(zone_group["EngiBridgeBoundaryData"])
-        if "EngiBridgeBoundaryData" in zone_group
-        else {}
-    )
-    active_count = int(active.sum())
-    for grp, loc_str, is_solution in _solution_groups(zone_group):
-        for field_name, farr in _field_arrays(grp).items():
-            if loc_str.lower() == "cellcenter":
-                if not farr.ndim or field_name in cell_data:
-                    raise ValueError(f"Invalid or duplicate CGNS cell field: {field_name}")
-                if field_name in boundary:
-                    extra = boundary[field_name]
-                    if (
-                        len(farr) != active_count
-                        or extra.shape != (total_cells - active_count, *farr.shape[1:])
-                        or extra.dtype != farr.dtype
-                    ):
-                        raise ValueError("Invalid CGNS boundary values")
-                    full = np.empty((total_cells, *farr.shape[1:]), dtype=farr.dtype)
-                    full[active], full[~active] = farr, extra
-                    farr = full
-                elif len(farr) == active_count and len(farr) != total_cells:
-                    if farr.dtype.kind not in "iuf" or (
-                        farr.dtype.kind in "iu"
-                        and not np.array_equal(farr.astype(float).astype(farr.dtype), farr)
-                    ):
-                        raise ValueError("Cannot pad CGNS field without losing precision")
-                    expanded = np.full((total_cells, *farr.shape[1:]), np.nan)
-                    expanded[active] = farr
-                    farr = expanded
-                if farr.shape[0] != total_cells:
-                    raise ValueError(f"Invalid or duplicate CGNS cell field: {field_name}")
-                splits = np.cumsum(block_lengths)[:-1]
-                cell_data[str(field_name)] = [
-                    np.ascontiguousarray(chunk) for chunk in np.split(farr, splits)
-                ]
-            elif loc_str.lower() == "vertex" and farr.ndim and farr.shape[0] == n_pts:
-                if field_name in point_data:
-                    raise ValueError(f"Duplicate CGNS vertex field: {field_name}")
-                point_data[str(field_name)] = np.ascontiguousarray(farr)
-            elif is_solution:
-                raise ValueError(f"Unsupported location or size for CGNS field: {field_name}")
-
-    if set(boundary) - cell_data.keys():
-        raise ValueError("Orphan CGNS boundary field")
-    return point_data, cell_data
-
-
-def _read_zone(zone_group: Any) -> Any:
-    np = import_numpy()
-    meshio = import_meshio()
-    if "ZoneType" in zone_group:
-        raw = np.asarray(zone_group["ZoneType"][" data"][()])
-        kind = raw.astype("i1") if raw.dtype.kind in "iu" else raw
-        if kind.tobytes().strip(b"\0 ") != b"Unstructured":
-            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "CGNS 目前仅支持非结构化区域。")
-    coords = zone_group["GridCoordinates"]
-    x = np.asarray(coords["CoordinateX"][" data"][()], dtype=np.float64)
-    y = np.asarray(coords["CoordinateY"][" data"][()], dtype=np.float64)
-    z = (
-        np.asarray(coords["CoordinateZ"][" data"][()], dtype=np.float64)
-        if "CoordinateZ" in coords
-        else np.zeros_like(x)
-    )
-    points = np.column_stack([x, y, z])
-
-    if x.ndim != 1 or y.ndim != 1 or z.ndim != 1:
-        raise ValueError("Expected one coordinate per unstructured node")
-    cells = _sections(zone_group)
-    mesh = meshio.Mesh(points, cells)
+    cells = [structured_cells(shape)] if shape else _sections(zone)
+    mesh = import_meshio().Mesh(points, cells)
     dim = max(b.dim for b in mesh.cells)
     active = np.concatenate([np.full(len(b.data), b.dim == dim) for b in mesh.cells])
-    if " data" in zone_group:
-        size = np.asarray(zone_group[" data"][()]).ravel()
+    if not shape and " data" in zone:
+        size = np.asarray(zone[" data"][()]).ravel()
         if (
             size.dtype.kind not in "iu"
             or len(size) != 3
@@ -257,41 +146,51 @@ def _read_zone(zone_group: Any) -> Any:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED, "CGNS 区域声明的节点或单元数量与实际不符。"
             )
-    mesh.point_data, mesh.cell_data = _fields(zone_group, points, cells, active)
-    return mesh
+    mesh.point_data, mesh.cell_data = read_fields(zone, points, cells, active, shape)
+    return mesh, shape, physical
 
 
 def _read_cgns_hdf5(src_path: Any, ctx: ConversionContext) -> Any:
     h5py = import_h5py()
+    info = []
+    meshes = []
     with h5py.File(str(src_path), "r") as hf:
-        bases = {}
-        for name, base in hf.items():
+        for title, base in hf.items():
             if not isinstance(base, h5py.Group):
                 continue
-            zones = {
-                key: g
-                for key, g in base.items()
-                if isinstance(g, h5py.Group)
-                and (
-                    "GridCoordinates" in g
-                    or "ZoneType" in g
-                    or g.attrs.get("label") in ("Zone_t", b"Zone_t")
+            dims = None
+            for name, zone in base.items():
+                if not isinstance(zone, h5py.Group) or not (
+                    "GridCoordinates" in zone
+                    or "ZoneType" in zone
+                    or zone.attrs.get("label") in ("Zone_t", b"Zone_t")
+                ):
+                    continue
+                ctx.check_cancelled()
+                mesh, shape, physical = _read_zone(zone)
+                dim = max(1, max(b.dim for b in mesh.cells))
+                if dims is None:
+                    dims = (dim, physical)
+                    if " data" in base:
+                        declared = base[" data"]
+                        if declared.dtype.kind not in "iu" or tuple(declared[()].ravel()) != dims:
+                            raise EngiBridgeError(
+                                ErrorCode.CONVERSION_FAILED,
+                                f"CGNS {title} 的声明维度与区域不匹配。",
+                            )
+                if dim > physical or dims != (dim, physical):
+                    raise EngiBridgeError(
+                        ErrorCode.CONVERSION_FAILED, f"CGNS {title} 的区域维度不一致。"
+                    )
+                info.append(ZoneInfo(title, name, physical, shape))
+                meshes.append(mesh)
+            if dims is None and base.attrs.get("label") in (b"CGNSBase_t", "CGNSBase_t"):
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED, f"CGNS {title} 没有可读取的网格区域。"
                 )
-            }
-            if zones:
-                bases[name] = zones
-        if not bases:
-            raise ValueError("Missing CGNS zones")
-        if len(bases) > 1:
-            raise EngiBridgeError(
-                ErrorCode.CONVERSION_FAILED, "CGNS 包含多个 Base，请分别导出各 Base。"
-            )
-        title, zones = bases.popitem()
-        meshes = []
-        for zone in zones.values():
-            ctx.check_cancelled()
-            meshes.append(_read_zone(zone))
-        return combine_zones(title, list(zones), meshes)
+    if not meshes:
+        raise ValueError("Missing CGNS zones")
+    return combine_zones(info, meshes)
 
 
 @register
@@ -302,7 +201,7 @@ class CgnsReadConverter(BaseConverter):
     fidelity: ClassVar[Fidelity] = Fidelity.METADATA_LOSS
     requires: ClassVar[tuple[str, ...]] = ("py:meshio", "py:h5py")
     loss_note: ClassVar[str] = (
-        "保留非结构化分区及完整节点和单元场，边界条件、接口关系和求解器设置不保留。"
+        "保留结构化及非结构化分区、完整节点和单元场，边界条件、接口关系和求解器设置不保留。"
     )
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:

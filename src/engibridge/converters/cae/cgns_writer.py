@@ -6,7 +6,8 @@ import json
 from typing import Any
 
 from engibridge.converters.cae.cgns_elements import MESHIO_TO_CGNS_TYPE, to_cgns
-from engibridge.converters.cae.cgns_zones import split_zones
+from engibridge.converters.cae.cgns_structured import check_structured_mesh
+from engibridge.converters.cae.cgns_zones import ZoneInfo, split_zones
 from engibridge.converters.cae.common import ensure_3d_points, import_h5py, import_numpy
 from engibridge.core.errors import EngiBridgeError, ErrorCode
 
@@ -49,11 +50,11 @@ def _node(parent: Any, name: str, label: str, data: Any = None) -> Any:
     return group
 
 
-def _field(group: Any, name: str, data: Any) -> None:
+def _field(group: Any, name: str, data: Any, shape: tuple[int, ...] = ()) -> None:
     """CGNS FlowSolution arrays have one scalar per point or cell."""
     name = name.replace("/", "_")
     if data.ndim == 1:
-        _node(group, name, "DataArray_t", data)
+        _node(group, name, "DataArray_t", data.reshape(shape) if shape else data)
         return
     columns = data.reshape(len(data), -1)
     if not columns.shape[1]:
@@ -62,12 +63,14 @@ def _field(group: Any, name: str, data: Any) -> None:
     names = []
     for i, values in enumerate(columns.T):
         key = name + (suffixes[i] if suffixes else f"_{i + 1}")
-        _node(group, key, "DataArray_t", values)
+        _node(group, key, "DataArray_t", values.reshape(shape) if shape else values)
         names.append(key)
     group.attrs["EngiBridge:components:" + name] = json.dumps([names, data.shape[1:]])
 
 
-def _write_fields(zone: Any, mesh: Any, indices: list[int], dim: int) -> None:
+def _write_fields(
+    zone: Any, mesh: Any, indices: list[int], dim: int, shape: tuple[int, ...]
+) -> None:
     np = import_numpy()
     if mesh.point_data:
         sol = _node(zone, "FlowSolution", "FlowSolution_t")
@@ -78,7 +81,7 @@ def _write_fields(zone: Any, mesh: Any, indices: list[int], dim: int) -> None:
                 raise EngiBridgeError(
                     ErrorCode.CONVERSION_FAILED, f"CGNS 节点场 {name} 的数据类型或长度不匹配。"
                 )
-            _field(sol, name, arr)
+            _field(sol, name, arr, shape)
     if not mesh.cell_data:
         return
     sol = _node(zone, "FlowSolution_CellCenter", "FlowSolution_t")
@@ -102,23 +105,36 @@ def _write_fields(zone: Any, mesh: Any, indices: list[int], dim: int) -> None:
                 group = _node(zone, "EngiBridgeBoundaryData", "UserDefinedData_t")
             _field(group, name, np.concatenate(boundary))
         primary = [a for i, a in zip(indices, selected, strict=True) if mesh.cells[i].dim == dim]
-        _field(sol, name, np.concatenate(primary))
+        _field(sol, name, np.concatenate(primary), tuple(n - 1 for n in shape))
 
 
-def _write_zone(base: Any, name: str, mesh: Any, dim: int) -> None:
+def _write_zone(base: Any, info: ZoneInfo, mesh: Any, dim: int) -> None:
     np = import_numpy()
     pts = ensure_3d_points(mesh.points)
     indices = [i for i, b in enumerate(mesh.cells) if len(b.data)]
-    count = sum(len(mesh.cells[i].data) for i in indices if mesh.cells[i].dim == dim)
-    if not count:
+    if np.any(pts[:, info.physical_dim :] != 0):
         raise EngiBridgeError(
-            ErrorCode.CONVERSION_FAILED, "CGNS 同一 Base 各区域的最高单元维度必须一致。"
+            ErrorCode.CONVERSION_FAILED, "坐标超出原始区域维度，无法无损恢复 CGNS。"
         )
-    zone = _node(base, name, "Zone_t", np.array([[len(pts)], [count], [0]], dtype="i8"))
-    _node(zone, "ZoneType", "ZoneType_t", "Unstructured")
+    if info.shape:
+        check_structured_mesh(mesh, info.shape)
+        size = np.asarray(info.shape[::-1], dtype="i8")
+        sizes = np.array([size, size - 1, size * 0])
+    else:
+        count = sum(len(mesh.cells[i].data) for i in indices if mesh.cells[i].dim == dim)
+        sizes = np.array([[len(pts)], [count], [0]], dtype="i8")
+    zone = _node(base, info.name, "Zone_t", sizes)
+    _node(zone, "ZoneType", "ZoneType_t", "Structured" if info.shape else "Unstructured")
     coords = _node(zone, "GridCoordinates", "GridCoordinates_t")
-    for axis, values in zip("XYZ", pts.T, strict=True):
-        _node(coords, "Coordinate" + axis, "DataArray_t", values)
+    for idx, axis in enumerate("XYZ"[: info.physical_dim]):
+        _node(coords, "Coordinate" + axis, "DataArray_t", pts[:, idx].reshape(info.shape or (-1,)))
+    if not info.shape:
+        _write_sections(zone, mesh, indices)
+    _write_fields(zone, mesh, indices, dim, info.shape)
+
+
+def _write_sections(zone: Any, mesh: Any, indices: list[int]) -> None:
+    np = import_numpy()
     start = 1
     for idx, i in enumerate(indices):
         block = mesh.cells[i]
@@ -134,7 +150,6 @@ def _write_zone(base: Any, name: str, mesh: Any, dim: int) -> None:
         )
         _node(section, "ElementConnectivity", "DataArray_t", data.ravel() + 1)
         start += len(data)
-    _write_fields(zone, mesh, indices, dim)
 
 
 def write_cgns(mesh: Any, out_path: Any) -> None:
@@ -145,14 +160,25 @@ def write_cgns(mesh: Any, out_path: Any) -> None:
             raise EngiBridgeError(
                 ErrorCode.CONVERSION_FAILED, f"CGNS 暂不支持 {block.type} 单元，请改用 VTU。"
             )
-    dim = max(b.dim for b in mesh.cells if len(b.data))
-    title, zones = split_zones(mesh)
     with h5py.File(out_path, "w", track_order=True) as hf:
         _attributes(hf, "HDF5 MotherNode", "Root Node of HDF5 File", "MT")
         hf[" format"] = np.frombuffer(b"IEEE_LITTLE_32\x00", dtype="i1")
         version = f"HDF5 Version {h5py.version.hdf5_version}".encode().ljust(33, b"\x00")
         hf[" hdf5version"] = np.frombuffer(version, dtype="i1")
         _node(hf, "CGNSLibraryVersion", "CGNSLibraryVersion_t", np.array([4.2], dtype="f4"))
-        base = _node(hf, title, "CGNSBase_t", np.array([max(1, dim), 3], dtype="i4"))
-        for name, zone in zones:
-            _write_zone(base, name, zone, dim)
+        for info, zone in split_zones(mesh):
+            dim = max(b.dim for b in zone.cells if len(b.data))
+            dims = np.array([max(1, dim), info.physical_dim], dtype="i4")
+            if dims[0] > dims[1]:
+                raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "CGNS 单元维度超出物理维度。")
+            if info.base not in hf:
+                base = _node(hf, info.base, "CGNSBase_t", dims)
+            else:
+                base = hf[info.base]
+                if base.attrs.get("label") != b"CGNSBase_t" or not np.array_equal(
+                    base[" data"][:], dims
+                ):
+                    raise EngiBridgeError(
+                        ErrorCode.CONVERSION_FAILED, "同一 CGNS Base 内的区域维度必须一致。"
+                    )
+            _write_zone(base, info, zone, dim)

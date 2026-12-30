@@ -11,6 +11,25 @@ from engibridge.converters.mesh.common import (
     load_trimesh_artifact,
 )
 from engibridge.converters.registry import register
+from engibridge.core.errors import EngiBridgeError, ErrorCode
+
+
+def _read_scene(src: Artifact, ctx: ConversionContext, fmt: str) -> Artifact:
+    import numpy as np
+
+    result = load_trimesh_artifact(src, ctx, file_type=fmt, source_format=fmt)
+    graph = getattr(result.payload, "graph", None)
+    if graph is not None:
+        # Engineering assemblies can contain intentional near-identity scale or shear.
+        graph.repair_rigid = None
+        for node in graph.nodes_geometry:
+            matrix, _ = graph[node]
+            if not np.isfinite(matrix).all() or np.linalg.slogdet(matrix[:3, :3])[0] == 0:
+                raise EngiBridgeError(
+                    ErrorCode.CONVERSION_FAILED,
+                    f"{fmt.upper()} 实例变换无效或含零缩放，请检查装配体。",
+                )
+    return result
 
 
 @register
@@ -23,7 +42,7 @@ class GlbReadConverter(BaseConverter):
     loss_note: ClassVar[str] = ""
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
-        return load_trimesh_artifact(src, ctx, file_type="glb", source_format=self.source)
+        return _read_scene(src, ctx, self.source)
 
 
 @register
@@ -56,7 +75,7 @@ class GltfReadConverter(BaseConverter):
     loss_note: ClassVar[str] = ""
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
-        return load_trimesh_artifact(src, ctx, file_type="gltf", source_format=self.source)
+        return _read_scene(src, ctx, self.source)
 
 
 @register

@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, unquote
 
 from engibridge.converters.cae.common import import_meshio, import_numpy, validate_mesh
 from engibridge.core.errors import EngiBridgeError, ErrorCode
 
-_PREFIX = "EngiBridge:CGNS:v1:"
+_PREFIX = "EngiBridge:CGNS:"
+
+
+class ZoneInfo(NamedTuple):
+    base: str
+    name: str
+    physical_dim: int = 3
+    shape: tuple[int, ...] = ()
 
 
 def _invalid(reason: str) -> EngiBridgeError:
@@ -53,20 +60,20 @@ def _merge_fields(
     return result
 
 
-def combine_zones(base: str, names: list[str], meshes: list[Any]) -> Any:
+def combine_zones(zones: list[ZoneInfo], meshes: list[Any]) -> Any:
     """Keep distinct coincident interface vertices and validate zone-local indices first."""
     np = import_numpy()
     for mesh in meshes:
         validate_mesh(mesh)
-    if len(meshes) == 1:
+    if zones == [ZoneInfo("Base", "Zone1")]:
         return meshes[0]
     point_missing: dict[str, list[int]] = {}
     cell_missing: dict[str, list[int]] = {}
     points = _merge_fields(meshes, points=True, missing=point_missing)
     cells = _merge_fields(meshes, points=False, missing=cell_missing)
     # VTU stores array names, but drops meshio.field_data and may coalesce blocks.
-    encoded = json.dumps([base, names, point_missing, cell_missing], separators=(",", ":"))
-    marker = _PREFIX + quote(encoded, safe="[],{}:")
+    encoded = json.dumps([zones, point_missing, cell_missing], separators=(",", ":"))
+    marker = _PREFIX + "v2:" + quote(encoded, safe="[],{}:")
     blocks = []
     point_ids = []
     cell_ids = []
@@ -121,9 +128,14 @@ def _groups(ids: Any) -> Iterator[tuple[int, Any]]:
         yield int(ids[rows[0]]) - 1, rows
 
 
-def _extract(mesh: Any, marker: str, meta: list[Any]) -> Iterator[tuple[str, Any]]:
+def _extract(
+    mesh: Any,
+    marker: str,
+    names: list[ZoneInfo],
+    pm: dict[str, list[int]],
+    cm: dict[str, list[int]],
+) -> Iterator[tuple[ZoneInfo, Any]]:
     np = import_numpy()
-    _, names, pm, cm = meta
     point_ids = _ids(mesh.point_data[marker], len(mesh.points), len(names))
     cell_ids = mesh.cell_data[marker]
     by_zone = dict(_groups(point_ids))
@@ -134,7 +146,7 @@ def _extract(mesh: Any, marker: str, meta: list[Any]) -> Iterator[tuple[str, Any
     local = np.empty(len(point_ids), dtype=np.int64)
     for i, name in enumerate(names):
         if i not in by_zone or not sections[i]:
-            raise _invalid(f"{name} 缺少节点或单元")
+            raise _invalid(f"{name.base}/{name.name} 缺少节点或单元")
         selected = by_zone[i]
         local[selected] = np.arange(len(selected))
         pd = {k: v[selected] for k, v in mesh.point_data.items() if k != marker}
@@ -144,7 +156,7 @@ def _extract(mesh: Any, marker: str, meta: list[Any]) -> Iterator[tuple[str, Any
             block = mesh.cells[j]
             nodes = block.data[rows]
             if not np.all(point_ids[nodes] == i + 1):
-                raise _invalid(f"{name} 存在跨区单元连接")
+                raise _invalid(f"{name.base}/{name.name} 存在跨区单元连接")
             blocks.append((block.type, local[nodes]))
             for field in cd:
                 cd[field].append(mesh.cell_data[field][j][rows])
@@ -159,30 +171,43 @@ def _extract(mesh: Any, marker: str, meta: list[Any]) -> Iterator[tuple[str, Any
         )
 
 
-def split_zones(mesh: Any) -> tuple[str, Iterator[tuple[str, Any]]]:
+def split_zones(mesh: Any) -> Iterator[tuple[ZoneInfo, Any]]:
     markers = {k for k in (*mesh.point_data, *mesh.cell_data) if k.startswith(_PREFIX)}
     if not markers:
-        return "Base", iter([("Zone1", mesh)])
+        return iter([(ZoneInfo("Base", "Zone1"), mesh)])
     marker = markers.pop()
     if markers or marker not in mesh.point_data or marker not in mesh.cell_data:
         raise _invalid("点与单元区域标记缺失或不一致")
-    meta = json.loads(unquote(marker[len(_PREFIX) :]))
-    base, names, pm, cm = meta
-    if (
-        not isinstance(names, list)
-        or len(names) < 2
-        or len(set(names)) != len(names)
-        or any(
+    version, _, encoded = marker[len(_PREFIX) :].partition(":")
+    meta = json.loads(unquote(encoded))
+    if version == "v1":
+        base, names, pm, cm = meta
+        zones = [ZoneInfo(base, name) for name in names]
+    elif version == "v2":
+        entries, pm, cm = meta
+        zones = [ZoneInfo(base, name, dim, tuple(shape)) for base, name, dim, shape in entries]
+    else:
+        raise _invalid("未知的区域标记版本")
+    if not zones or len(set((z.base, z.name) for z in zones)) != len(zones):
+        raise _invalid("区域名缺失或重复")
+    for z in zones:
+        if any(
             not isinstance(s, str)
             or not s
             or s in (".", "..")
             or "/" in s
             or "\x00" in s
             or s.startswith(" ")
-            for s in [base, *names]
-        )
-    ):
-        raise _invalid("区域名缺失或无效")
+            for s in (z.base, z.name)
+        ):
+            raise _invalid("无效的 Base 或区域名")
+        if (
+            type(z.physical_dim) is not int
+            or not 1 <= z.physical_dim <= 3
+            or len(z.shape) > z.physical_dim
+            or any(type(n) is not int or n < 2 for n in z.shape)
+        ):
+            raise _invalid("无效的区域维度")
     if not isinstance(pm, dict) or not isinstance(cm, dict):
         raise _invalid("区域场表损坏")
-    return base, _extract(mesh, marker, meta)
+    return _extract(mesh, marker, zones, pm, cm)

@@ -144,7 +144,20 @@ def test_cgns_multiple_zones_cannot_silently_export_first_only(tmp_path: Path) -
     )
     with h5py.File(src.path, "r+") as hf:
         hf.copy("Base", "OtherBase")
-    with pytest.raises(EngiBridgeError, match="多个"):
+    merged = hop("cae.cgns_read", src, tmp_path)
+    assert len(merged.payload.points) == 16
+    saved = hop("cae.cgns_write", merged, tmp_path)
+    with h5py.File(saved.path) as f:
+        for base in ("Base", "OtherBase"):
+            for zone in ("Zone1", "Zone2"):
+                np.testing.assert_array_equal(
+                    f[f"{base}/{zone}/FlowSolution_CellCenter/Pressure/ data"][:],
+                    [0.25, 1.5, 2.75, 3.125],
+                )
+    with h5py.File(src.path, "r+") as f:
+        del f["OtherBase/Zone2/GridCoordinates"]
+        f["OtherBase/Zone2"].attrs["label"] = b"Zone_t"
+    with pytest.raises(EngiBridgeError):
         hop("cae.cgns_read", src, tmp_path)
 
 
