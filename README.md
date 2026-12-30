@@ -2,6 +2,8 @@
 
 **面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.13　·　[AGPL-3.0-only](LICENSE)
 
+[**下载 Windows x64 免安装版（159 MiB）**](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.13/EngiBridge-v2.1.13-Windows-x64.zip) · [版本说明与校验值](https://github.com/wzx73938-maker/EngiBridge/releases/tag/v2.1.13) · [全部版本](https://github.com/wzx73938-maker/EngiBridge/releases)
+
 同一个 STEP 零件，设计人员需要可编辑的实体，打印人员需要封闭的 STL，仿真人员需要填满内部的四面体网格。EngiBridge 可以从同一份源文件分别导出这三类结果，在转换前显示所用路径和可能损失的信息。文件在本机处理。
 
 [安装与运行](#安装与运行) · [第一次转换](#第一次转换) · [法兰实测](#同一份-step-的三种用途) · [复杂装配](#复杂装配怎么检查漏件) · [仿真数据回读](#仿真数据回读) · [CGNS 多区域](#cgns-多区域与高阶单元怎么转) · [格式清单](#转换能力) · [激光切割与刻绘](#图片转-dxf-和-svg) · [本地 API](#本地-api)
@@ -21,7 +23,7 @@
 
 ## 第一次转换
 
-还没有程序时，先按 [安装与运行](#安装与运行) 从源码启动。
+下载免安装版后，解压整个 ZIP 并运行 `EngiBridge.exe`。可以先用 `Samples` 里的法兰、网格和装配样件试转。需要从源码启动时，请看[安装与运行](#安装与运行)。
 
 ![工作台的文件拖放区和可按类别浏览的格式目录](docs/screens/v2113-idle-1180.png)
 
@@ -46,7 +48,7 @@
 
 ## 安装与运行
 
-**已有 Windows 目录版**时，解压整个文件夹后运行 `EngiBridge.exe`，保留同级的 `_internal`。
+**Windows x64 免安装版**需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，无需单独安装 Python 或 Node.js。请保留 `EngiBridge.exe` 同级的 `_internal`，升级时解压到新目录。当前程序未做 Windows 代码签名，可在 PowerShell 中用 `Get-FileHash .\EngiBridge-v2.1.13-Windows-x64.zip -Algorithm SHA256` 与 [SHA256SUMS.txt](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.13/SHA256SUMS.txt) 核对。
 
 **从源码启动**时，首次下载依赖需联网或使用本地缓存。准备 Windows、Python 3.12、uv、Node.js 22.12+、npm 和 WebView2 运行时。在 PowerShell 中执行以下命令。
 
