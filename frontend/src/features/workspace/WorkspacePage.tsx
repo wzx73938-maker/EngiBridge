@@ -1,8 +1,6 @@
 import {
-  Box,
   CheckCircle2,
-  Grid3X3,
-  FileInput,
+  ChevronDown,
   FolderOpen,
   Layers,
   Play,
@@ -22,26 +20,20 @@ import {
   Kbd,
   ScrollArea,
   SegmentedControl,
-  Tag,
   Tooltip,
   type SegmentOption,
 } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/cn';
+import { formatBytes } from '@/lib/format';
 import { reducedMotionTransition, springSnappy } from '@/lib/motion';
 import { useAppStore } from '@/store/appStore';
 import { CATEGORY_COLOR_VAR, categoryLabel, tText } from './locale';
+import { FlangeDrawing } from './FlangeDrawing';
+import { FormatCatalog } from './FormatCatalog';
 import { WorkspaceItemRow } from './WorkspaceItemRow';
 
 type CategoryFilter = 'all' | Category;
-
-const CATEGORY_CAPSULES: readonly { id: Category; fallback: string }[] = [
-  { id: 'cad', fallback: '.STEP · .IGES · .BREP · .SLDPRT · .CATPART' },
-  { id: 'mesh', fallback: '.STL · .OBJ · .PLY · .3MF · .GLB' },
-  { id: 'cae', fallback: '.MSH · .VTK · .VTU · .XDMF · .MESH · .INP · .CDB · .CGNS' },
-  { id: 'drawing', fallback: '.DXF · .DWG · .SVG · .PDF · .DOCX · .TXT · .PNG · .JPG · .TIFF' },
-  { id: 'data', fallback: '.MAT · .CSV · .XLSX · .HDF5 · .PARQUET' },
-];
 
 const CORNER_TICKS = [
   { key: 'tl', pos: 'top-4 left-4 border-t-2 border-l-2 rounded-tl-eb-xs', dx: 6, dy: 6 },
@@ -92,14 +84,11 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
   const retryFailedWorkspaceItems = useAppStore((s) => s.retryFailedWorkspaceItems);
   const reveal = useAppStore((s) => s.reveal);
 
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
-  const formatListFor = (category: Category, fallback: string): string => {
-    const exts = formats
-      .filter((f) => f.category === category)
-      .flatMap((f) => f.extensions)
-      .map((ext) => ext.toUpperCase());
-    return exts.length > 0 ? Array.from(new Set(exts)).join(' · ') : fallback;
-  };
+  const [selectedCategory, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [expandedTargets, setExpandedTargets] = useState(false);
+  const categoryFilter = selectedCategory !== 'all' && workspaceItems.some(
+    (item) => item.inspect?.source_format?.category === selectedCategory,
+  ) ? selectedCategory : 'all';
 
   const visibleItems = useMemo(() => {
     if (categoryFilter === 'all') {
@@ -119,7 +108,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
         cat === 'all'
           ? workspaceItems.length
           : workspaceItems.filter((it) => it.inspect?.source_format?.category === cat).length,
-    }));
+    })).filter((option) => option.value === 'all' || option.count > 0);
   }, [lang, t, workspaceItems]);
 
   // Compute common available targets across currently visible items
@@ -151,8 +140,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
     }
     return Array.from(map.values())
       .sort((a, b) => b.compatibleCount - a.compatibleCount ||
-        targetRank(a.id) - targetRank(b.id) || a.id.localeCompare(b.id))
-      .slice(0, 10);
+        targetRank(a.id) - targetRank(b.id) || a.id.localeCompare(b.id));
   }, [visibleItems]);
 
   // Read the actual parameters, including overrides from presets and earlier visits.
@@ -247,118 +235,83 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
   // Empty State: Precision Instrument Blueprint Dropzone
   if (workspaceItems.length === 0) {
     return (
-      <section
-        aria-label={tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
-        data-dragging={isDraggingOver ? 'true' : 'false'}
-        className={cn(
-          'relative flex-1 min-h-0 flex flex-col items-center justify-center overflow-hidden',
-          'rounded-eb-xl border transition-colors duration-200 ease-eb-out select-none',
-          isDraggingOver
-            ? 'border-eb-accent-line bg-eb-accent-soft'
-            : 'border-eb-line-2 bg-eb-bg-1',
-        )}
-      >
-        <motion.div
-          aria-hidden="true"
-          animate={
-            reduced
-              ? { opacity: isDraggingOver ? 0.9 : 0.72 }
-              : { scale: isDraggingOver ? 1.01 : 1, opacity: isDraggingOver ? 0.92 : 0.75 }
-          }
-          transition={reduced ? reducedMotionTransition : springSnappy}
-          className="pointer-events-none absolute inset-0 eb-blueprint-grid eb-drop-grid"
-        />
-
-        {CORNER_TICKS.map((tick) => (
-          <motion.span
-            key={tick.key}
+      <div className="flex flex-1 min-h-0 flex-col gap-6 overflow-y-auto">
+        <section
+          aria-label={tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
+          data-dragging={isDraggingOver ? 'true' : 'false'}
+          className={cn(
+            'relative flex-1 min-h-64 flex items-center justify-between overflow-hidden px-10 gap-4',
+            'rounded-eb-xl border transition-colors duration-200 ease-eb-out select-none',
+            isDraggingOver
+              ? 'border-eb-accent-line bg-eb-accent-soft'
+              : 'border-eb-line-2 bg-eb-bg-1',
+          )}
+        >
+          <motion.div
             aria-hidden="true"
-            animate={
-              reduced
-                ? { opacity: isDraggingOver ? 1 : 0.45 }
-                : {
-                    x: isDraggingOver ? tick.dx : 0,
-                    y: isDraggingOver ? tick.dy : 0,
-                    opacity: isDraggingOver ? 1 : 0.45,
-                  }
-            }
+            animate={{ opacity: isDraggingOver ? 0.92 : 0.75 }}
             transition={reduced ? reducedMotionTransition : springSnappy}
-            className={cn(
-              'pointer-events-none absolute h-4 w-4 transition-colors duration-200',
-              tick.pos,
-              isDraggingOver ? 'border-eb-accent' : 'border-eb-line-3',
-            )}
+            className="pointer-events-none absolute inset-0 eb-blueprint-grid eb-drop-grid"
           />
-        ))}
 
-        <div className="relative z-10 flex flex-col items-center text-center px-6 max-w-2xl">
-          <div className="eb-file-stack relative flex items-center justify-center mb-8" aria-hidden="true">
-            <div className="eb-format-sheet -rotate-12 -translate-x-16">
-              <Box size={20} strokeWidth={1.5} />
-              <span>STEP</span>
-            </div>
-            <div className="eb-format-sheet rotate-12 translate-x-16">
-              <Grid3X3 size={20} strokeWidth={1.5} />
-              <span>VTU</span>
-            </div>
-            <div className={cn(
-              'relative h-20 w-16 flex items-center justify-center rounded-eb-lg shadow-eb-1 border',
-              isDraggingOver
-                ? 'bg-eb-accent text-eb-on-accent border-eb-accent-line'
-                : 'bg-eb-bg-3 border-eb-line-3 text-eb-text-1',
-            )}>
-              <FileInput size={32} strokeWidth={1.5} />
+          {CORNER_TICKS.map((tick) => (
+            <motion.span
+              key={tick.key}
+              aria-hidden="true"
+              animate={
+                reduced
+                  ? { opacity: isDraggingOver ? 1 : 0.45 }
+                  : {
+                      x: isDraggingOver ? tick.dx : 0,
+                      y: isDraggingOver ? tick.dy : 0,
+                      opacity: isDraggingOver ? 1 : 0.45,
+                    }
+              }
+              transition={reduced ? reducedMotionTransition : springSnappy}
+              className={cn(
+                'pointer-events-none absolute h-4 w-4 transition-colors duration-200',
+                tick.pos,
+                isDraggingOver ? 'border-eb-accent' : 'border-eb-line-3',
+              )}
+            />
+          ))}
+
+          <div className="relative z-10 w-1/2 pl-4">
+            <h1 className="text-eb-hero font-semibold tracking-tight text-eb-text-1">
+              {isDraggingOver
+                ? tText(t, lang, 'workspace.dropTitleActive', '松开以加入转换队列', 'Release to add to queue')
+                : tText(t, lang, 'workspace.dropTitle', '拖入工程文件', 'Drop Engineering Files')}
+            </h1>
+
+            <p className="mt-3 text-eb-body text-eb-text-2 text-pretty">
+              {tText(
+                t,
+                lang,
+                'workspace.dropSubtitle',
+                '可同时添加多种格式，为每个文件单独选择输出格式。',
+                'Add different file types together and choose an output format for each.',
+              )}
+            </p>
+
+            <div className="mt-6 flex items-center gap-3">
+              <Button variant="primary" size="lg" className="px-5" onClick={onPickFiles}>
+                <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span>{tText(t, lang, 'workspace.selectFiles', '选择文件', 'Select Files')}</span>
+                <Kbd className="ml-1 bg-transparent border-eb-on-accent/20 text-eb-on-accent">
+                  {settings.shortcuts.open_files || 'Ctrl+O'}
+                </Kbd>
+              </Button>
             </div>
           </div>
-
-          <h1 className="text-eb-hero font-semibold tracking-tight text-eb-text-1">
-            {isDraggingOver
-              ? tText(t, lang, 'workspace.dropTitleActive', '松开以加入转换队列', 'Release to add to queue')
-              : tText(t, lang, 'workspace.dropTitle', '拖入工程文件', 'Drop Engineering Files')}
-          </h1>
-
-          <p className="mt-3 text-eb-body text-eb-text-2 text-balance">
-            {tText(
-              t,
-              lang,
-              'workspace.dropSubtitle',
-              '可同时添加多种格式，为每个文件单独选择输出格式。',
-              'Add different file types together and choose an output format for each.',
-            )}
-          </p>
-
-          <div className="mt-6 flex items-center gap-3">
-            <Button variant="primary" size="lg" className="px-5 rounded-eb-full" onClick={onPickFiles}>
-              <FolderOpen size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span>{tText(t, lang, 'workspace.selectFiles', '选择文件', 'Select Files')}</span>
-              <Kbd className="ml-1 bg-transparent border-eb-on-accent/20 text-eb-on-accent">
-                {settings.shortcuts.open_files || 'Ctrl+O'}
-              </Kbd>
-            </Button>
+          <div className="pointer-events-none relative w-1/2 h-full flex items-center justify-center">
+            <FlangeDrawing />
           </div>
-
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-2">
-            <span className="mr-1 text-eb-caption text-eb-text-2">
-              <span className="font-mono eb-tabular">{formats.length || 53}</span>
-              {lang === 'en-US' ? ' formats' : ' 种格式'}
-            </span>
-            {CATEGORY_CAPSULES.map((cat) => (
-              <Tooltip
-                key={cat.id}
-                content={formatListFor(cat.id, cat.fallback)}
-                side="bottom"
-              >
-                <span tabIndex={0} className="rounded-eb-full">
-                  <Tag className="h-7 px-3" category={cat.id}>{categoryLabel(cat.id, t, lang)}</Tag>
-                </span>
-              </Tooltip>
-            ))}
-          </div>
-        </div>
+        </section>
+        <FormatCatalog formats={formats} />
 
         {/* Browser Mock Quick Sample Strip (single + mixed multi-file batch) */}
         {isMockMode ? (
-          <div className="relative z-10 mt-8 px-6 flex flex-col items-center gap-2.5">
+          <div className="relative px-6 flex flex-col items-center gap-2 pb-2">
             <div className="flex flex-wrap items-center justify-center gap-2">
               <span className="text-eb-caption text-eb-text-3 mr-1">
                 {tText(t, lang, 'workspace.sampleLabel', '示例文件：', 'Sample files:')}
@@ -401,11 +354,11 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
             </button>
           </div>
         ) : null}
-      </section>
+      </div>
     );
   }
 
-  // Loaded Queue State (1 or N files unified cleanly)
+  const totalBytes = visibleItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   return (
     <section
       aria-label={tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
@@ -416,94 +369,99 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-3">
             <h1 className="text-eb-panel font-semibold tracking-tight text-eb-text-1">
-              {tText(t, lang, 'workspace.title', '转换工作台', 'Conversion Workspace')}
+              {t('workspace.queue')}
             </h1>
-            <span className="font-mono eb-tabular text-eb-caption text-eb-text-3">
-              {tText(
-                t,
-                lang,
-                'workspace.itemCount',
-                `${workspaceItems.length} 个文件`,
-                `${workspaceItems.length} file(s)`,
-                { count: workspaceItems.length },
-              )}
+            <span className="eb-tabular text-eb-ui text-eb-text-2">
+              {t('workspace.itemCount', { count: visibleItems.length })}
+              {totalBytes > 0 ? <span className="ml-2 font-mono text-eb-caption">{formatBytes(totalBytes)}</span> : null}
             </span>
           </div>
 
-          <SegmentedControl
-            aria-label={tText(t, lang, 'workspace.filterCategory', '按文件类别筛选队列', 'Filter queue by category')}
-            layoutId="eb-workspace-category"
-            value={categoryFilter}
-            onValueChange={setCategoryFilter}
-            options={categorySegmentOptions}
-          />
+          {categorySegmentOptions.length > 1 ? (
+            <SegmentedControl
+              aria-label={tText(t, lang, 'workspace.filterCategory', '按文件类别筛选队列', 'Filter queue by category')}
+              layoutId="eb-workspace-category"
+              value={categoryFilter}
+              onValueChange={setCategoryFilter}
+              options={categorySegmentOptions}
+            />
+          ) : null}
         </div>
 
         {/* Common Targets 1-click bar + Contextual Param Capsule */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-eb-line-1">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="text-eb-caption text-eb-text-2 mr-1 select-none shrink-0">
-              {tText(t, lang, 'workspace.batchTargetLabel', '批量统一目标', 'Batch target')}:
+        <div className="flex flex-col gap-3 pt-3 border-t border-eb-line-1">
+          <div className="flex items-start gap-2 w-full min-w-0">
+            <span className="inline-flex items-center h-8 text-eb-caption text-eb-text-2 mr-1 select-none shrink-0">
+              {tText(t, lang, 'workspace.batchTargetLabel', '批量统一目标', 'Batch target')}
             </span>
-            {commonTargets.length === 0 ? (
-              <span className="text-eb-caption text-eb-text-3">
-                {visibleItems.some((item) => !item.inspect && !item.inspectError)
-                  ? tText(t, lang, 'workspace.inspecting', '正在识别格式…', 'Inspecting formats…')
-                  : tText(t, lang, 'workspace.noTargets', '无可用转换目标', 'No available targets')}
-              </span>
-            ) : (
-              commonTargets.map((chip) => {
-                const allSelected =
-                  chip.compatibleCount > 0 && chip.selectedCount === chip.compatibleCount;
-                return (
-                  <Tooltip
-                    key={chip.id}
-                    content={`${chip.label} · ${tText(
-                      t,
-                      lang,
-                      'workspace.compatibleCount',
-                      `兼容队列中 ${chip.compatibleCount} 个文件`,
-                      `Compatible with ${chip.compatibleCount} file(s)`,
-                    )}`}
-                  >
-                    <button
-                      type="button"
-                      disabled={isBatchRunning}
-                      aria-pressed={allSelected}
-                      onClick={() => {
-                        setAllCompatibleTargets(chip.id, undefined, categoryFilter === 'all' ? undefined : categoryFilter);
-                        toast.info(
-                          tText(
-                            t,
-                            lang,
-                            'workspace.appliedTarget',
-                            `已将兼容项设为 ${chip.id.toUpperCase()}`,
-                            `Set compatible files to ${chip.id.toUpperCase()}`,
-                          ),
-                        );
-                      }}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 h-7 px-2 rounded-eb-md border text-eb-caption cursor-pointer select-none',
-                        'transition-colors duration-120 ease-eb-out disabled:opacity-45 disabled:cursor-not-allowed',
-                        allSelected
-                          ? 'border-eb-accent-line bg-eb-accent-soft text-eb-text-1'
-                          : 'border-eb-line-2 bg-eb-bg-2 text-eb-text-2 hover:bg-eb-bg-3 hover:text-eb-text-1 hover:border-eb-line-3',
-                      )}
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-h-32 overflow-y-auto overscroll-contain p-1 -m-1">
+              {commonTargets.length === 0 ? (
+                <span className="inline-flex h-8 items-center text-eb-caption text-eb-text-2">
+                  {visibleItems.some((item) => !item.inspect && !item.inspectError)
+                    ? tText(t, lang, 'workspace.inspecting', '正在识别格式…', 'Inspecting formats…')
+                    : tText(t, lang, 'workspace.noTargets', '无可用转换目标', 'No available targets')}
+                </span>
+              ) : (
+                commonTargets.slice(0, expandedTargets ? undefined : 5).map((chip) => {
+                  const allSelected =
+                    chip.compatibleCount > 0 && chip.selectedCount === chip.compatibleCount;
+                  return (
+                    <Tooltip
+                      key={chip.id}
+                      content={`${chip.label} · ${tText(
+                        t,
+                        lang,
+                        'workspace.compatibleCount',
+                        `兼容队列中 ${chip.compatibleCount} 个文件`,
+                        `Compatible with ${chip.compatibleCount} file(s)`,
+                      )}`}
                     >
-                      <span
-                        aria-hidden="true"
-                        style={{ backgroundColor: CATEGORY_COLOR_VAR[chip.category] }}
-                        className="h-1.5 w-1.5 rounded-eb-full shrink-0"
-                      />
-                      <span className="eb-ext-label font-semibold">{chip.id}</span>
-                      <span className="font-mono eb-tabular text-eb-text-3">
-                        {chip.compatibleCount}
-                      </span>
-                    </button>
-                  </Tooltip>
-                );
-              })
-            )}
+                      <button
+                        type="button"
+                        disabled={isBatchRunning}
+                        aria-pressed={allSelected}
+                        onClick={() => {
+                          setAllCompatibleTargets(chip.id, undefined, categoryFilter === 'all' ? undefined : categoryFilter);
+                          toast.info(
+                            tText(
+                              t,
+                              lang,
+                              'workspace.appliedTarget',
+                              `已将兼容项设为 ${chip.id.toUpperCase()}`,
+                              `Set compatible files to ${chip.id.toUpperCase()}`,
+                            ),
+                          );
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-2 h-8 px-3 rounded-eb-sm border text-eb-caption cursor-pointer select-none',
+                          'transition-colors duration-120 ease-eb-out disabled:opacity-45 disabled:cursor-not-allowed',
+                          allSelected
+                            ? 'border-eb-accent-line bg-eb-accent-soft text-eb-text-1'
+                            : 'border-eb-line-1 bg-eb-bg-1 text-eb-text-1 hover:bg-eb-bg-2 hover:border-eb-line-2',
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: CATEGORY_COLOR_VAR[chip.category] }}
+                          className="h-1.5 w-1.5 rounded-eb-full shrink-0"
+                        />
+                        <span className="eb-ext-label font-semibold">{chip.id}</span>
+                        <span className={chip.compatibleCount === visibleItems.length ? 'sr-only' : 'font-mono eb-tabular text-eb-text-2'}>
+                          {chip.compatibleCount}
+                        </span>
+                      </button>
+                    </Tooltip>
+                  );
+                })
+              )}
+            </div>
+            {commonTargets.length > 5 ? (
+              <Button variant="ghost" size="md" className="shrink-0" aria-expanded={expandedTargets}
+                onClick={() => setExpandedTargets((value) => !value)}>
+                {t(expandedTargets ? 'workspace.showLess' : 'workspace.moreFormats')}
+                <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" className={expandedTargets ? 'rotate-180' : ''} />
+              </Button>
+            ) : null}
           </div>
 
           {showCadQuality || showStlEncoding ? (
@@ -559,7 +517,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
             </Button>
           </div>
         ) : (
-          <div className="flex flex-col gap-3 pb-2">
+          <div className="flex flex-col gap-2 pb-2">
             <AnimatePresence initial={false}>
               {visibleItems.map((item, idx) => (
                 <WorkspaceItemRow
@@ -579,7 +537,7 @@ export function WorkspacePage({ onPickFiles }: WorkspacePageProps) {
       </ScrollArea>
 
       {/* Bottom Sticky Action Bar */}
-      <div className="eb-glass rounded-eb-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="border-t border-eb-line-2 pt-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
         {/* Status Summary */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-eb-caption text-eb-text-2 font-mono eb-tabular">
           <span>

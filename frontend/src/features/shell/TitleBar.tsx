@@ -1,8 +1,9 @@
-import { Minus, Moon, Square, Sun, X } from 'lucide-react';
+import { ChevronRight, ChevronsLeft, ChevronsRight, Minus, Moon, Square, Sun, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api } from '@/api';
 import { IconButton, Tooltip } from '@/components/ui';
 import { useI18n } from '@/i18n';
+import { cn } from '@/lib/cn';
 import { resolveEffectiveTheme, useAppStore } from '@/store/appStore';
 
 export type TitleBarProps = {
@@ -29,6 +30,9 @@ export function TitleBar({
   onLogoClick,
 }: TitleBarProps) {
   const { t } = useI18n();
+  const collapsed = useAppStore((s) => s.sidebarCollapsed);
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
+  const hasFiles = useAppStore((s) => s.workspaceItems.length > 0);
   const activePage = useAppStore((s) => s.activePage);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const theme = useAppStore((s) => s.settings.theme);
@@ -59,37 +63,42 @@ export function TitleBar({
   };
 
   return (
-    <header className="pywebview-drag-region h-10 shrink-0 px-4 flex items-center justify-between gap-4 border-b border-eb-line-1 bg-eb-bg-1 select-none">
-      <div className="flex items-center gap-3 min-w-0">
-        <button
-          type="button"
-          onClick={handleBrandClick}
-          className="inline-flex items-center gap-2 rounded-eb-sm px-1 py-1 text-left cursor-pointer hover:opacity-90 transition-opacity duration-120 shrink-0"
-        >
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 16 16"
-            fill="none"
-            aria-hidden="true"
-            className="shrink-0"
+    <header className="pywebview-drag-region h-12 shrink-0 pr-4 flex items-center gap-6 border-b border-eb-line-1 bg-eb-bg-1 select-none">
+      <div className={cn(
+        'flex items-center h-full border-r border-eb-line-1 shrink-0',
+        collapsed ? 'w-16 justify-center' : 'w-48 justify-between pl-5 pr-3',
+      )}>
+        {!collapsed ? (
+          <button
+            type="button"
+            onClick={handleBrandClick}
+            className="inline-flex items-center gap-2 rounded-eb-sm py-1 cursor-pointer hover:opacity-90 transition-opacity duration-120"
           >
-            <path
-              d="M8 1.5L14.5 8L8 14.5L1.5 8L8 1.5Z"
-              stroke="var(--eb-text-1)"
-              strokeWidth="1.4"
-            />
-            <circle cx="8" cy="8" r="2" fill="var(--eb-text-1)" />
-          </svg>
-          <span className="text-eb-body font-semibold tracking-tight text-eb-text-1">
-            EngiBridge
-          </span>
-        </button>
-
-        <span aria-hidden="true" className="h-3.5 w-px bg-eb-line-2 shrink-0" />
-        <span className="text-eb-caption font-medium text-eb-text-2 truncate">
-          {t(`nav.${activePage}`)}
-        </span>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 2 22 7.5 12 13 2 7.5Z" fill="currentColor" />
+              <path d="M2 12 12 17.5 22 12M2 16.5 12 22 22 16.5" stroke="currentColor" strokeWidth="2" />
+            </svg>
+            <span className="text-eb-title font-semibold tracking-tight">EngiBridge</span>
+          </button>
+        ) : null}
+        <Tooltip content={t(collapsed ? 'nav.expand' : 'nav.collapse')} side="bottom">
+          <IconButton
+            aria-label={t(collapsed ? 'nav.expand' : 'nav.collapse')}
+            aria-expanded={!collapsed}
+            onClick={toggleSidebar}
+          >
+            {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
+          </IconButton>
+        </Tooltip>
+      </div>
+      <div className="flex items-center gap-2 text-eb-ui font-medium min-w-0">
+        <span className="text-eb-text-2 truncate">{t(`nav.${activePage}`)}</span>
+        {activePage === 'workspace' ? (
+          <>
+            <ChevronRight size={14} className="text-eb-text-3" aria-hidden="true" />
+            <span className="truncate">{t(hasFiles ? 'workspace.queue' : 'workspace.addFiles')}</span>
+          </>
+        ) : null}
       </div>
 
       {headerCenter ? (

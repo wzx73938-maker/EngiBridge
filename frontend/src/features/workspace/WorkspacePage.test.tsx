@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMockApi } from '@/api/mock';
 import { TooltipProvider } from '@/components/ui';
@@ -109,4 +109,66 @@ it('exposes precision on CAD volume meshing routes, including VTU output', async
   show([item]);
   fireEvent.click(screen.getByText('轻量'));
   expect(useAppStore.getState().workspaceItems[0]?.options.cad_quality).toBe('draft');
+});
+
+it('lets people browse extensions from the live catalog without hovering', async () => {
+  const formats = await createMockApi().listFormats();
+  const template = formats[0]!;
+  useAppStore.setState({ formats: [
+    { ...template, category: 'cad', extensions: ['.step', '.stp'] },
+    { ...template, category: 'cae', extensions: ['.cgns', '.CGNS'] },
+  ] });
+  show([]);
+  expect(screen.getByText('2 种格式')).toBeInTheDocument();
+  expect(screen.getByText('.STP')).toBeVisible();
+  const cae = screen.getByRole('button', { name: /仿真 1/ });
+  fireEvent.click(cae);
+  expect(cae).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getAllByText('.CGNS')).toHaveLength(1);
+  expect(screen.queryByText('.STP')).toBeNull();
+  const catalog = screen.getByRole('region', { name: '支持格式' });
+  expect(within(catalog).queryByRole('button', { name: /网格/ })).toBeNull();
+});
+
+it('hides empty category filters and reports the size of the visible selection', async () => {
+  show([await row('part.step', true), await row('grid.vtu', false)]);
+  expect(screen.queryByRole('radio', { name: /网格/ })).toBeNull();
+  expect(screen.getByText('20 B')).toBeVisible();
+  fireEvent.click(screen.getByText('CAD'));
+  expect(screen.getByText('1 个文件')).toBeVisible();
+});
+
+it('does not claim a fixed catalog size before formats are loaded', () => {
+  useAppStore.setState({ formats: [] });
+  show([]);
+  expect(screen.queryByText('53')).toBeNull();
+});
+
+it('shows all compatible targets on demand, including the last alphabetical one', async () => {
+  const part = await row('flange.step', true);
+  const targets = part.inspect!.targets;
+  for (const id of ['3mf', 'amf', 'bdf', 'cgns', 'csv', 'iges', 'med', 'obj', 'vtu', 'xdmf']) {
+    const template = targets[0]!;
+    targets.push({ ...template, format: { ...template.format, id } });
+  }
+  show([part]);
+  const last = () => screen.queryByRole('button', { name: /^xdmf 1$/i });
+  expect(last()).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '更多格式' }));
+  expect(last()).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '收起' }));
+  expect(last()).toBeNull();
+});
+
+it('keeps the failure reason and retry action without stale progress', async () => {
+  const part = await row('part.step', true);
+  const job = await createMockApi().createJob({ source_path: 'part.step', target_format: 'stl' });
+  const message = 'STEP 文件损坏';
+  part.job = { ...job, state: 'failed', progress: 0.15, message,
+    error: { message, code: 'CONVERSION_FAILED', hint: '', details: '' } };
+  show([part]);
+  const file = within(screen.getByRole('article'));
+  expect(file.getAllByText(message)).toHaveLength(1);
+  expect(file.getByRole('button', { name: /重试/ })).toBeEnabled();
+  expect(file.queryByRole('progressbar')).toBeNull();
 });

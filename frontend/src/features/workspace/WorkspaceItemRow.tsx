@@ -122,7 +122,6 @@ export function WorkspaceItemRow({
   const isLossy = route?.fidelity !== 'lossless' && lossNotes.length > 0;
 
   const outputPath = item.job?.primary_output ?? item.job?.outputs?.[0] ?? null;
-  const errorText = item.inspectError ?? item.job?.error?.message ?? null;
   const stageMessage = item.job?.message || '';
 
   const statusMeta = (() => {
@@ -178,12 +177,12 @@ export function WorkspaceItemRow({
     }
   })();
 
-  const showProgressBar =
-    isInspecting || isRunning || status === 'failed' || isCancelled;
+  const errorText = item.inspectError || item.job?.error?.message ||
+    (isFailed ? stageMessage || statusMeta.label : null);
+  const showProgressBar = isInspecting || isRunning || isCancelled;
 
   return (
     <motion.article
-      layout="position"
       data-testid={`workspace-item-${item.id}`}
       data-status={status}
       initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
@@ -201,20 +200,15 @@ export function WorkspaceItemRow({
           : isFailed
             ? 'border-eb-danger/40'
             : 'border-eb-line-1 hover:border-eb-line-2',
-        compact ? 'px-3 py-2' : 'px-5 py-4',
+        compact ? 'px-3 py-2' : 'px-4 py-4',
       )}
     >
       {/* Primary Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Left: Category dot + source ext + filename + size */}
         <div className="min-w-0 flex-1 flex items-center gap-3">
-          <span
-            aria-hidden="true"
-            style={{ backgroundColor: catColor }}
-            className="h-1.5 w-1.5 rounded-eb-full shrink-0"
-          />
-
-          <span className="inline-flex items-center h-10 px-3 rounded-eb-md border border-eb-line-2 bg-eb-bg-2 eb-ext-label text-eb-caption font-semibold text-eb-text-1 shrink-0">
+          <span className="inline-flex items-center justify-center gap-2 h-10 min-w-20 px-2 rounded-eb-md bg-eb-bg-2 eb-ext-label text-eb-caption font-semibold text-eb-text-1 shrink-0">
+            <span aria-hidden="true" style={{ backgroundColor: catColor }} className="h-1.5 w-1.5 rounded-eb-full" />
             {sourceFormat?.id ?? (isInspecting ? '...' : '?')}
           </span>
 
@@ -226,7 +220,7 @@ export function WorkspaceItemRow({
                 </span>
               </Tooltip>
               {item.sizeBytes > 0 ? (
-                <span className="font-mono eb-tabular text-eb-caption text-eb-text-3 shrink-0">
+                <span className="font-mono eb-tabular text-eb-caption text-eb-text-2 shrink-0">
                   {formatBytes(item.sizeBytes)}
                 </span>
               ) : null}

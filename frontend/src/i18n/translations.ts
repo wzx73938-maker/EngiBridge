@@ -4,7 +4,7 @@ export const zhCN = {
   // App & Common
   'app.name': 'EngiBridge',
   'app.tagline': '本地工程文件通用转换工作台',
-  'app.version': 'v2.1.12',
+  'app.version': 'v2.1.13',
   'app.desktop': '桌面',
   'common.cancel': '取消',
   'common.confirm': '确认',
@@ -77,10 +77,15 @@ export const zhCN = {
 
   // Workspace & Batch Queue
   'workspace.title': '转换工作台',
+  'workspace.supportedFormats': '支持格式',
+  'workspace.formatCount': '{count} 种格式',
+  'workspace.queue': '转换队列',
+  'workspace.moreFormats': '更多格式',
+  'workspace.showLess': '收起',
   'workspace.subtitle': '支持多文件异构并行队列，逐项独立配置目标格式与导出参数',
   'workspace.dropTitle': '拖入工程文件',
   'workspace.dropTitleActive': '松开以加入转换队列',
-  'workspace.dropSubtitle': '可同时添加多种格式，为每个文件单独选择输出格式。',
+  'workspace.dropSubtitle': '可批量添加文件，分别设置输出格式。',
   'workspace.selectFiles': '选择文件',
   'workspace.addFiles': '添加文件',
   'workspace.startConvert': '开始转换',
@@ -354,7 +359,7 @@ export const enUS: Record<TranslationKey, string> = {
   // App & Common
   'app.name': 'EngiBridge',
   'app.tagline': 'Local Engineering File Conversion Workbench',
-  'app.version': 'v2.1.12',
+  'app.version': 'v2.1.13',
   'app.desktop': 'Desktop',
   'common.cancel': 'Cancel',
   'common.confirm': 'Confirm',
@@ -427,10 +432,15 @@ export const enUS: Record<TranslationKey, string> = {
 
   // Workspace & Batch Queue
   'workspace.title': 'Workspace',
+  'workspace.supportedFormats': 'Supported formats',
+  'workspace.formatCount': '{count} formats',
+  'workspace.queue': 'Queue',
+  'workspace.moreFormats': 'More formats',
+  'workspace.showLess': 'Show less',
   'workspace.subtitle': 'Parallel heterogeneous conversion queue with per-file target formats and options',
   'workspace.dropTitle': 'Drop engineering files',
   'workspace.dropTitleActive': 'Release to add to queue',
-  'workspace.dropSubtitle': 'Add different file types together and choose an output format for each.',
+  'workspace.dropSubtitle': 'Add files together and choose an output format for each.',
   'workspace.selectFiles': 'Select Files',
   'workspace.addFiles': 'Add Files',
   'workspace.startConvert': 'Start Conversion',

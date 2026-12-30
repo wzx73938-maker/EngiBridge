@@ -78,7 +78,8 @@ export function SegmentedControl<T extends string = string>({
           >
             {active ? (
               <motion.span
-                layoutId={layoutId}
+                layoutId={reduced ? undefined : layoutId}
+                layoutDependency={value}
                 transition={reduced ? reducedMotionTransition : springLayout}
                 aria-hidden="true"
                 className="absolute inset-0 rounded-eb-sm bg-eb-bg-3 border border-eb-line-2 shadow-eb-1"
