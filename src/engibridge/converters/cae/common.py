@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import html
 import importlib
+from math import prod
 from typing import Any
+from urllib.parse import quote, unquote
 
 from engibridge.converters.base import Artifact, ConversionContext
 from engibridge.converters.cae.vtu_sets import MARKER, decode_sets, encode_sets
 from engibridge.core.errors import EngiBridgeError, ErrorCode
+
+_VTK_TITLE = b"EngiBridge VTK v1"
 
 
 def import_meshio() -> Any:
@@ -177,6 +181,20 @@ def read_meshio_artifact(
                 stream.seek(-len(MARKER), 2)
                 if stream.read() == MARKER:
                     decode_sets(mesh)
+        elif file_format == "vtk":
+            with src.path.open("rb") as stream:
+                stream.readline(256)
+                if stream.readline(256).rstrip() == _VTK_TITLE:
+                    for attr in ("point_data", "cell_data"):
+                        fields = getattr(mesh, attr)
+                        decoded = {
+                            ("" if k == "%" else unquote(k, errors="strict")): v
+                            for k, v in fields.items()
+                        }
+                        if len(decoded) != len(fields):
+                            raise ValueError("VTK 字段名解码后重复。")
+                        setattr(mesh, attr, decoded)
+                    decode_sets(mesh)
     except EngiBridgeError:
         raise
     except (Exception, SystemExit) as exc:
@@ -206,6 +224,22 @@ def _vtu_name(name: str) -> str:
         raise ValueError("VTU 字段名包含非法控制字符")
     escaped = html.escape(name).encode("ascii", "xmlcharrefreplace").decode("ascii")
     return escaped.replace("\t", "&#9;").replace("\n", "&#10;").replace("\r", "&#13;")
+
+
+def _vtk_components(values: Any) -> Any:
+    # meshio reads legacy TENSORS as (n,3,3), but both VTK writers
+    # require a single component axis to emit the correct tuple count.
+    if values.ndim > 2:
+        return values.reshape(len(values), prod(values.shape[1:]))
+    return values
+
+
+def _vtk_name(name: str) -> str:
+    # Legacy FIELD names are single tokens. A lone % can represent the
+    # empty name because literal % always becomes %25.
+    if name == "METADATA":
+        return "%4DETADATA"
+    return quote(name, safe=":") or "%"
 
 
 def write_meshio_artifact(
@@ -240,17 +274,33 @@ def write_meshio_artifact(
     try:
         mesh_copy = clone_mesh_shallow(mesh)
         has_sets = file_format == "vtu" and bool(mesh_copy.point_sets or mesh_copy.cell_sets)
-        if has_sets:
-            encode_sets(mesh_copy)
-        if file_format == "vtu":
-            for attr in ("point_data", "cell_data", "point_sets", "cell_sets"):
-                fields = getattr(mesh_copy, attr)
-                setattr(mesh_copy, attr, {_vtu_name(k): v for k, v in fields.items()})
+        if file_format in ("vtk", "vtu"):
+            if has_sets or file_format == "vtk":
+                encode_sets(mesh_copy)
+            name = _vtu_name if file_format == "vtu" else _vtk_name
+            mesh_copy.point_data = {
+                name(k): _vtk_components(v) for k, v in mesh_copy.point_data.items()
+            }
+            mesh_copy.cell_data = {
+                name(k): [_vtk_components(v) for v in blocks]
+                for k, blocks in mesh_copy.cell_data.items()
+            }
         kwargs = {"data_format": "XML"} if file_format == "xdmf" else {}
         meshio.write(str(out_path), mesh_copy, file_format=file_format, **kwargs)
         if has_sets:
             with out_path.open("ab") as stream:
                 stream.write(MARKER)
+        elif file_format == "vtk":
+            # Legacy VTK reserves its second line for a free-form title. Keep
+            # the original length so binary payload offsets never change.
+            with out_path.open("r+b") as stream:
+                stream.readline(256)
+                pos = stream.tell()
+                title = stream.readline(256)
+                if not title.endswith(b"\n") or len(title) <= len(_VTK_TITLE):
+                    raise ValueError("VTK 标题行无效。")
+                stream.seek(pos)
+                stream.write(_VTK_TITLE.ljust(len(title) - 1))
     except Exception as first_exc:
         if not allow_stripped_fallback:
             raise EngiBridgeError(

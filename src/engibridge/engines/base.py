@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -11,6 +12,14 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar
+
+
+def _external_apps_disabled() -> bool:
+    return os.environ.get("ENGIBRIDGE_DISABLE_EXTERNAL_APPS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 class EngineKind(StrEnum):
@@ -83,10 +92,11 @@ class EngineRegistry:
     ) -> None:
         self._probes = tuple(probes)
         self._cache_file = cache_file
+        self._offline = _external_apps_disabled()
         self._mem_cache: dict[str, EngineStatus] | None = None
 
     def probe_all(self, *, use_cache: bool = True) -> dict[str, EngineStatus]:
-        if use_cache:
+        if use_cache and self._offline == _external_apps_disabled():
             if self._mem_cache is not None:
                 return dict(self._mem_cache)
             disk = self._load_cache()
@@ -118,6 +128,7 @@ class EngineRegistry:
         for probe in self._probes:
             status = self._safe_probe(probe)
             result[status.id] = status
+        self._offline = _external_apps_disabled()
         self._mem_cache = result
         self._save_cache(result)
         return dict(result)
@@ -127,6 +138,8 @@ class EngineRegistry:
             return None
         try:
             raw = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or raw.get("offline") is not self._offline:
+                return None
             if raw.get("executable") != sys.executable:
                 return None
             ts = float(raw.get("timestamp", 0.0))
@@ -150,6 +163,7 @@ class EngineRegistry:
             self._cache_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "timestamp": time.time(),
+                "offline": self._offline,
                 "executable": sys.executable,
                 "engines": {k: v.to_dict() for k, v in statuses.items()},
             }

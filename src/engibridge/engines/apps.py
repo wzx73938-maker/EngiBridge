@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import ClassVar
 
 from engibridge.engines import winreg_utils
-from engibridge.engines.base import EngineKind, EngineProbe, EngineStatus, InstallHint
+from engibridge.engines.base import (
+    EngineKind,
+    EngineProbe,
+    EngineStatus,
+    InstallHint,
+    _external_apps_disabled,
+)
 
 _SW_YEAR_RE = re.compile(r"^SOLIDWORKS\s+(\d{4})\b", re.IGNORECASE)
-
-
-def _external_apps_disabled() -> bool:
-    return os.environ.get("ENGIBRIDGE_DISABLE_EXTERNAL_APPS", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
 
 
 def _strip_quoted_exe(raw: str) -> Path | None:
@@ -67,6 +64,8 @@ class SolidWorksProbe(EngineProbe):
 
         clsid = winreg_utils.read_reg_value("HKCR", r"SldWorks.Application\CLSID")
         cur_ver = winreg_utils.read_reg_value("HKCR", r"SldWorks.Application\CurVer")
+        if not clsid and cur_ver:
+            clsid = winreg_utils.read_reg_value("HKCR", rf"{cur_ver}\CLSID")
         year_keys: list[tuple[int, str, str]] = []
         for hive, base in (
             ("HKLM", r"SOFTWARE\SolidWorks"),
@@ -123,14 +122,15 @@ class SolidWorksProbe(EngineProbe):
             detail = (
                 "已检测到本机 SOLIDWORKS COM 组件"
                 "（支持 SLDPRT/SLDASM/SLDDRW 直出 STL/STEP/IGES/DXF/PDF）"
-                if (clsid or cur_ver)
-                else "已检测到 SOLIDWORKS 安装目录（COM ProgID 待注册）"
+                if clsid
+                else "发现 SOLIDWORKS 安装记录，但未检测到有效的 COM 注册，无法调用原生转换。"
             )
             return EngineStatus(
                 id=self.id,
                 name=self.name,
                 kind=self.kind,
-                available=True,
+                available=bool(clsid),
+                install_hint=None if clsid else hint,
                 version=ver_label,
                 location=location,
                 detail=detail,

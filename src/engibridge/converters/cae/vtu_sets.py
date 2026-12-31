@@ -1,4 +1,4 @@
-"""Reversible set membership for VTU, which has no native node or cell sets."""
+"""Reversible set membership for VTK and VTU, which have no native node or cell sets."""
 
 from __future__ import annotations
 
@@ -45,12 +45,12 @@ def encode_sets(mesh: Any) -> None:
 
 
 def decode_sets(mesh: Any) -> None:
-    """Restore only masks from explicitly marked files, leaving ordinary VTU data alone."""
+    """Restore only masks from explicitly marked files, leaving ordinary VTK data alone."""
     import numpy as np
 
     def members(values: Any) -> Any:
         if values.ndim != 1 or values.dtype != np.uint8 or values.max(initial=0) > 1:
-            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "VTU 集合标记必须是 0 或 1。")
+            raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "VTK/VTU 集合标记必须是 0 或 1。")
         return np.flatnonzero(values)
 
     for prefix, fields, groups in (

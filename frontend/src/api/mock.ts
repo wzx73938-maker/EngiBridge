@@ -1532,7 +1532,7 @@ export function createMockApi(options: MockApiOptions = {}): EngiBridgeApi {
 
   return {
     async health() {
-      return { status: 'ok', version: '2.1.13', mock: true };
+      return { status: 'ok', version: '2.1.14', mock: true };
     },
 
     async listFormats() {

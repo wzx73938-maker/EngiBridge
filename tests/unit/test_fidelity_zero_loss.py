@@ -377,7 +377,11 @@ def test_solidworks_direct_stl_iges_routes_and_probe_filters_cam(
 
     monkeypatch.delenv("ENGIBRIDGE_DISABLE_EXTERNAL_APPS", raising=False)
     monkeypatch.setattr(winreg_utils, "is_windows", lambda: True)
-    monkeypatch.setattr(winreg_utils, "read_reg_value", lambda _h, _k, _v="": None)
+    monkeypatch.setattr(
+        winreg_utils,
+        "read_reg_value",
+        lambda _h, k, _v="": "{test-clsid}" if k == r"SldWorks.Application\CLSID" else None,
+    )
     monkeypatch.setattr(
         winreg_utils,
         "list_reg_subkeys",

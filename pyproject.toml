@@ -1,6 +1,6 @@
 [project]
 name = "engibridge"
-version = "2.1.13"
+version = "2.1.14"
 license = "AGPL-3.0-only"
 description = "Universal engineering file format converter desktop application"
 readme = "README.md"

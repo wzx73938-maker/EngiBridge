@@ -1,8 +1,8 @@
 # EngiBridge
 
-**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.13　·　[AGPL-3.0-only](LICENSE)
+**面向机械设计、仿真与制造的本地工程文件转换工具**　·　Windows　·　v2.1.14　·　[AGPL-3.0-only](LICENSE)
 
-[**下载 Windows x64 免安装版（159 MiB）**](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.13/EngiBridge-v2.1.13-Windows-x64.zip) · [版本说明与校验值](https://github.com/wzx73938-maker/EngiBridge/releases/tag/v2.1.13) · [全部版本](https://github.com/wzx73938-maker/EngiBridge/releases)
+[**下载 Windows x64 免安装版（159 MiB）**](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.14/EngiBridge-v2.1.14-Windows-x64.zip) · [版本说明与校验值](https://github.com/wzx73938-maker/EngiBridge/releases/tag/v2.1.14) · [全部版本](https://github.com/wzx73938-maker/EngiBridge/releases)
 
 同一个 STEP 零件，设计人员需要可编辑的实体，打印人员需要封闭的 STL，仿真人员需要填满内部的四面体网格。EngiBridge 可以从同一份源文件分别导出这三类结果，在转换前显示所用路径和可能损失的信息。文件在本机处理。
 
@@ -20,6 +20,14 @@
 | 从图纸生成加工路径 | 矢量 PDF → DXF，DXF ↔ SVG，PNG → DXF / SVG | 先核对图纸比例。刻线选中心线，切穿零件选闭合轮廓。 |
 
 **有专业软件时**，工作台会根据本机可用引擎选择路径。例如，可通过 FreeCAD 将 FCStd 导出为 STEP 再生成 STL。**没有专业软件时**，内置 Gmsh / OpenCASCADE 可直接处理 STEP、IGES、BREP，也能尝试提取 FCStd 中已保存的实体。后者不会重新计算参数化模型，若文件未保存有效实体，请从原软件导出 STEP。SOLIDWORKS、CATIA 原生文件和 DWG 的依赖见[格式清单](#转换能力)。
+
+## v2.1.14 工程互转更新
+
+| 手里的文件 | 转换后怎么验收 |
+| --- | --- |
+| 带重复实例的 3MF，或带多层空定位节点的 GLB | 导出 OBJ 或 3MF 后核对件数与位置。修复了零件名为 `world` 时丢失位移，以及空节点被写成重复零件或无效引用的问题。回归样件中，两件的 X 质心分别为 −20 和 50，导出 OBJ 后两值保持不变。 |
+| 带应力张量或重叠集合的网格 | VTK 与 VTU 按行保存 3×3 张量的 9 个分量。回读时逐项核对数值和节点、单元归属。外部查看器可能将其显示为 9 分量数组，需自行选择张量显示方式。 |
+| 没装 FreeCAD 时收到的 FCStd | 内置路径先核对 `Document.xml` 中的几何引用。缺件、重复成员或清单无法解析时会停止。没有清单的旧包仍可提取内嵌几何，但无法据此判断装配是否完整。 |
 
 ## 第一次转换
 
@@ -48,7 +56,9 @@
 
 ## 安装与运行
 
-**Windows x64 免安装版**需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，无需单独安装 Python 或 Node.js。请保留 `EngiBridge.exe` 同级的 `_internal`，升级时解压到新目录。当前程序未做 Windows 代码签名，可在 PowerShell 中用 `Get-FileHash .\EngiBridge-v2.1.13-Windows-x64.zip -Algorithm SHA256` 与 [SHA256SUMS.txt](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.13/SHA256SUMS.txt) 核对。
+只用内置引擎时，在 PowerShell 中设置 `$env:ENGIBRIDGE_DISABLE_EXTERNAL_APPS='1'` 再运行 `.\EngiBridge.exe`。关闭程序，执行 `Remove-Item Env:ENGIBRIDGE_DISABLE_EXTERNAL_APPS` 后再启动即可重新探测本机软件。两种模式各自重新核对引擎状态。仅有 SOLIDWORKS 安装记录而缺少 COM 注册时，原生转换不可用，请让提供方另存为 STEP、IGES 或 DXF。
+
+**Windows x64 免安装版**需要 [Microsoft Edge WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，无需单独安装 Python 或 Node.js。请保留 `EngiBridge.exe` 同级的 `_internal`，升级时解压到新目录。当前程序未做 Windows 代码签名，可在 PowerShell 中用 `Get-FileHash .\EngiBridge-v2.1.14-Windows-x64.zip -Algorithm SHA256` 与 [SHA256SUMS.txt](https://github.com/wzx73938-maker/EngiBridge/releases/download/v2.1.14/SHA256SUMS.txt) 核对。
 
 **从源码启动**时，首次下载依赖需联网或使用本地缓存。准备 Windows、Python 3.12、uv、Node.js 22.12+、npm 和 WebView2 运行时。在 PowerShell 中执行以下命令。
 
@@ -121,6 +131,7 @@ uv run --no-sync python -m engibridge
 | [重叠约束区域](docs/samples/overlap.inp) | Abaqus INP → VTU → INP | 坐标 (1, 0, 0) 的节点同时属于 FIXED 和 LOAD。下方四面体同时属于 BODY 和 CONTACT，三角面也属于 CONTACT。 |
 
 - **保留多实体分区**。STEP 或 BREP 中相互分离的实体转 VTU / Gmsh MSH 后，可以按 `gmsh:geometrical` 分别选取网格。两块尺寸为 2 × 3 × 4 和 3 × 4 × 5 mm 的长方体回读得到两个编号，按编号求和的四面体体积分别为 24 和 60 mm³。编号由建网引擎生成，不能据此还原原始装配名称或材料。
+- **使用传统 VTK 交换数据**。可经 INP → VTK → INP 传递重叠的节点集和单元集。传统 VTK 中的中文、空格等字符会编码为 ASCII，EngiBridge 根据第二行标题还原名称和集合。第三方软件改写标题后会按普通字段读取，建议保留原文件。
 - **保留重叠集合**。同一个节点可以同时属于多个集合。EngiBridge 将每个集合写成一个独立的 0/1 字段，节点字段名为 `EngiBridge:NSET:集合名`，单元字段名为 `EngiBridge:ELSET:集合名`。在其他软件查看 VTU 时，可筛选值为 1 的成员。用本工具直接转回 INP 可恢复集合。若第三方重存文件时删除了末尾的 XML 标记，字段将按普通数据读取。编号与顺序可能变化，空单元集合会略过。材料、载荷和分析步仍需在求解器中复核。
 
 - **高阶单元转表面**时，20 节点和 27 节点六面体会使用边中点，27 节点单元还使用面心。相邻单元共享的内部面会被剔除。得到的三角面仍近似原曲面。

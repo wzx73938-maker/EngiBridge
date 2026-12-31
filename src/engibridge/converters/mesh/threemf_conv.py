@@ -111,7 +111,9 @@ def _assembly_instances(path: Path, scene: Any, ctx: ConversionContext) -> Any:
                 raise ValueError("Invalid 3MF transform")
             queue.append((ref, absolute, parents | {key}))
     # A child build can mask a missing root instance even when counts match.
-    if not multipart and len(instances) == len(scene.graph.nodes_geometry):
+    # A part named like the base frame becomes a self-edge and loses its placement.
+    nodes = scene.graph.nodes_geometry
+    if not multipart and scene.graph.base_frame not in nodes and len(instances) == len(nodes):
         return scene
     corrected = trimesh.Scene(metadata=scene.metadata.copy())
     for i, (name, matrix) in enumerate(instances):
@@ -180,29 +182,37 @@ class ThreeMfReadConverter(BaseConverter):
         return Artifact.memory("@trimesh", scene, source_format=self.source, source_unit=unit)
 
 
-def _preserve_camera_parts(src: Artifact) -> Artifact:
-    """Trimesh skips nodes named camera* even when they contain actual parts."""
+def _prepare_3mf_scene(src: Artifact) -> Artifact:
+    """Keep only assembly paths that end in geometry, including camera-named parts."""
     scene = src.payload
     graph = getattr(scene, "graph", None)
     if graph is None:
         return src
     import trimesh
 
+    # Trimesh exports an empty leaf as a reference to a mesh with the same name.
+    keep = {graph.base_frame}
+    for node in graph.nodes_geometry:
+        while node not in keep:
+            keep.add(node)
+            node = graph.transforms.parents[node]
+    if len(keep) == 1:
+        raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "3MF 装配中没有可导出的网格实例。")
+
     reserved = set(graph.nodes)
     rename = {}
     for node in graph.nodes:
-        if node == graph.base_frame or not str(node).startswith("camera"):
-            continue
-        if node in graph.nodes_geometry or graph.transforms.children.get(node):
+        if node in keep and node != graph.base_frame and str(node).startswith("camera"):
             alias = trimesh.util.unique_name(f"part_{node}", reserved)
             rename[node] = alias
             reserved.add(alias)
-    if not rename:
+    if not rename and len(keep) == len(reserved):
         return src
     result = trimesh.Scene(base_frame=graph.base_frame, metadata=scene.metadata.copy())
     result.geometry.update(scene.geometry)
     for a, b, data in graph.to_edgelist():
-        result.graph.update(frame_from=rename.get(a, a), frame_to=rename.get(b, b), **data)
+        if b in keep:
+            result.graph.update(frame_from=rename.get(a, a), frame_to=rename.get(b, b), **data)
     return Artifact.memory("@trimesh", result)
 
 
@@ -217,7 +227,7 @@ class ThreeMfWriteConverter(BaseConverter):
 
     def convert(self, src: Artifact, ctx: ConversionContext) -> Artifact:
         return export_trimesh_artifact(
-            _preserve_camera_parts(src),
+            _prepare_3mf_scene(src),
             ctx,
             file_type="3mf",
             suffix=".3mf",

@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, ClassVar
+from xml.etree import ElementTree as ET
 
 from pydantic import BaseModel, Field
 
@@ -580,6 +581,45 @@ class GmshBrepToTrimeshConverter(_GmshToTrimeshBase):
     source: ClassVar[str] = "brep"
 
 
+def _fcstd_shapes(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Validate geometry references before exporting a partial or duplicated assembly."""
+    shapes: dict[str, zipfile.ZipInfo] = {}
+    manifest = "Document.xml"
+    suffixes = (".brp", ".brep")
+    if archive.namelist().count(manifest) > 1:
+        raise EngiBridgeError(ErrorCode.CONVERSION_FAILED, "FreeCAD 文档中存在多个 Document.xml。")
+    for info in archive.infolist():
+        name = info.filename
+        if info.is_dir() or name.startswith("__MACOSX/") or not name.lower().endswith(suffixes):
+            continue
+        if name in shapes:
+            raise EngiBridgeError(
+                ErrorCode.CONVERSION_FAILED, f"FreeCAD 文档中存在重名几何文件：{name}。"
+            )
+        shapes[name] = info
+
+    # Older exports can contain raw shapes without a document manifest.
+    if manifest in archive.namelist():
+        try:
+            with archive.open(manifest) as xml:
+                for _, element in ET.iterparse(xml):
+                    if element.tag == "Part":
+                        ref = element.get("file", "")
+                        if ref.lower().endswith(suffixes) and ref not in shapes:
+                            raise EngiBridgeError(
+                                ErrorCode.CONVERSION_FAILED,
+                                f"Document.xml 引用的几何文件缺失：{ref}，已停止以避免遗漏零件。",
+                            )
+                    element.clear()
+        except (ET.ParseError, LookupError, ValueError) as exc:
+            raise EngiBridgeError(
+                ErrorCode.CONVERSION_FAILED,
+                "无法解析 FreeCAD 的 Document.xml，无法核对零件清单。",
+                details=str(exc),
+            ) from exc
+    return list(shapes.values())
+
+
 @register
 class GmshFcstdToBrepConverter(BaseConverter):
     """Offline FreeCAD .FCStd B-Rep extractor powered by stdlib zipfile + built-in Gmsh OCC."""
@@ -602,13 +642,7 @@ class GmshFcstdToBrepConverter(BaseConverter):
 
         try:
             with zipfile.ZipFile(src.path, "r") as zf:
-                brp_members = [
-                    info
-                    for info in zf.infolist()
-                    if not info.is_dir()
-                    and not info.filename.startswith("__MACOSX/")
-                    and Path(info.filename).suffix.lower() in (".brp", ".brep")
-                ]
+                brp_members = _fcstd_shapes(zf)
                 if not brp_members:
                     raise EngiBridgeError(
                         ErrorCode.CONVERSION_FAILED,
